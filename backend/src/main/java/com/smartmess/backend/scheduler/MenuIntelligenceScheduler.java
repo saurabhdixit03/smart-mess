@@ -1,10 +1,6 @@
 
 package com.smartmess.backend.scheduler;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -18,7 +14,9 @@ import org.springframework.stereotype.Component;
 
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.repository.MessRepository;
-import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceAnalysisService;
+import com.smartmess.backend.service.intelligence.AnalysisPeriod;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
+import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceRunService;
 
 @Component
 @ConditionalOnProperty(
@@ -30,11 +28,9 @@ public class MenuIntelligenceScheduler {
     private static final Logger log =
             LoggerFactory.getLogger(MenuIntelligenceScheduler.class);
 
-    private static final ZoneId SCHEDULER_ZONE =
-            ZoneId.of("Asia/Kolkata");
-
     private final MessRepository messRepository;
-    private final MenuIntelligenceAnalysisService analysisService;
+    private final AnalysisPeriodResolver periodResolver;
+    private final MenuIntelligenceRunService runService;
 
     private final AtomicBoolean analysisRunning =
             new AtomicBoolean(false);
@@ -43,10 +39,12 @@ public class MenuIntelligenceScheduler {
 
     public MenuIntelligenceScheduler(
             MessRepository messRepository,
-            MenuIntelligenceAnalysisService analysisService) {
+            AnalysisPeriodResolver periodResolver,
+            MenuIntelligenceRunService runService) {
 
         this.messRepository = messRepository;
-        this.analysisService = analysisService;
+        this.periodResolver = periodResolver;
+        this.runService = runService;
     }
 
     /*
@@ -83,41 +81,35 @@ public class MenuIntelligenceScheduler {
         }
 
         try {
-            LocalDate currentPeriodEnd =
-                    LocalDate.now(SCHEDULER_ZONE).with(
-                            TemporalAdjusters.previousOrSame(
-                                    DayOfWeek.SATURDAY
-                            )
-                    );
-
-            LocalDate currentPeriodStart =
-                    currentPeriodEnd.minusDays(6);
-
-            LocalDate previousPeriodEnd =
-                    currentPeriodStart.minusDays(1);
-
-            LocalDate previousPeriodStart =
-                    previousPeriodEnd.minusDays(6);
-
-            log.info(
-                    "Starting menu intelligence analysis. "
-                            + "periodStart={}, periodEnd={}",
-                    currentPeriodStart,
-                    currentPeriodEnd
-            );
-
             List<Mess> messes = messRepository.findAll();
 
             for (Mess mess : messes) {
                 Long messId = mess.getMessId();
 
                 try {
-                    boolean successful = analysisService.analyzeMess(
+                    /*
+                     * Each mess uses its own saved analysis period
+                     * preference.
+                     */
+                    AnalysisPeriod period =
+                            periodResolver.resolve(messId, null);
+
+                    log.info(
+                            "Starting menu intelligence analysis. "
+                                    + "messId={}, periodDays={}, "
+                                    + "periodStart={}, periodEnd={}",
                             messId,
-                            currentPeriodStart,
-                            currentPeriodEnd,
-                            previousPeriodStart,
-                            previousPeriodEnd
+                            period.periodDays(),
+                            period.currentStart(),
+                            period.currentEnd()
+                    );
+
+                    boolean successful = runService.analyzeMess(
+                            messId,
+                            period.currentStart(),
+                            period.currentEnd(),
+                            period.previousStart(),
+                            period.previousEnd()
                     );
 
                     if (!successful) {

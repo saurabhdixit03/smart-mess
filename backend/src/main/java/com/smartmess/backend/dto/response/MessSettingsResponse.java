@@ -18,6 +18,8 @@ public record MessSettingsResponse(
 
         boolean weeklyDinnerClosed,
 
+        Integer analysisPeriodDays,
+
         LocalDateTime createdAt,
 
         LocalDateTime updatedAt

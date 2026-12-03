@@ -1,5 +1,6 @@
 package com.smartmess.backend.repository;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -152,6 +153,9 @@ public interface MealFeedbackRepository
      * A null commentedDishId identifies an overall meal comment.
      * A non-null commentedDishId identifies a dish-specific comment.
      *
+     * The date range restricts the comments to a single analysis
+     * window. A null start or end date leaves the window unbounded.
+     *
      * Results are restricted to the authenticated mess.
      */
     @Query("""
@@ -172,6 +176,8 @@ public interface MealFeedbackRepository
 
             WHERE feedback.mess.messId = :messId
               AND feedback.commonComment IS NOT NULL
+              AND (:startDate IS NULL OR menu.menuDate >= :startDate)
+              AND (:endDate IS NULL OR menu.menuDate <= :endDate)
 
             ORDER BY
                 menu.menuDate DESC,
@@ -179,6 +185,8 @@ public interface MealFeedbackRepository
                 feedback.mealFeedbackId
             """)
     List<CombinationCommentProjection> getCombinationComments(
-            @Param("messId") Long messId
+            @Param("messId") Long messId,
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate
     );
 }

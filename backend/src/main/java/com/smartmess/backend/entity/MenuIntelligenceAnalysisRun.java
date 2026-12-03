@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 
 import com.smartmess.backend.common.BaseEntity;
 import com.smartmess.backend.enums.AnalysisRunStatus;
+import com.smartmess.backend.enums.IntelligenceCategoryStatus;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -75,4 +76,34 @@ public class MenuIntelligenceAnalysisRun extends BaseEntity {
 
     @Column(name = "suggestion_count", nullable = false)
     private int suggestionCount = 0;
+
+    /*
+     * Per-category outcomes.
+     *
+     * These columns are nullable so that they can be added to an
+     * existing table without a destructive constraint change. Analysis
+     * runs created before per-category statuses were recorded keep a
+     * null value, which is read as NOT_EVALUATED.
+     */
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "dish_intelligence_status", length = 20)
+    private IntelligenceCategoryStatus dishIntelligenceStatus;
+
+    @Column(name = "dish_intelligence_skip_reason", length = 64)
+    private String dishIntelligenceSkipReason;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "overall_meal_intelligence_status", length = 20)
+    private IntelligenceCategoryStatus overallMealIntelligenceStatus;
+
+    @Column(name = "overall_meal_intelligence_skip_reason", length = 64)
+    private String overallMealIntelligenceSkipReason;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "menu_combination_intelligence_status", length = 20)
+    private IntelligenceCategoryStatus menuCombinationIntelligenceStatus;
+
+    @Column(name = "menu_combination_intelligence_skip_reason", length = 64)
+    private String menuCombinationIntelligenceSkipReason;
 }

@@ -7,6 +7,7 @@ import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 
+import com.smartmess.backend.dto.request.UpdateAnalysisPeriodRequest;
 import com.smartmess.backend.dto.request.UpdateResponseWindowRequest;
 import com.smartmess.backend.dto.request.UpdateWeeklyScheduleRequest;
 import com.smartmess.backend.dto.response.MessSettingsResponse;
@@ -20,6 +21,7 @@ import com.smartmess.backend.repository.MessSettingsRepository;
 import com.smartmess.backend.security.CustomerSecurity;
 import com.smartmess.backend.service.MessSettingsService;
 import com.smartmess.backend.service.NotificationService;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import java.util.Locale;
 @Service
 public class MessSettingsServiceImpl
@@ -59,9 +61,43 @@ public class MessSettingsServiceImpl
                         .findByMess_MessId(messId)
                         .orElseGet(MessSettings::new);
 
-        return messSettingsMapper.toResponse(
+        return toResponseWithDefaults(
                 settings
         );
+    }
+
+    /**
+     * Maps settings to a response, applying the default analysis
+     * period when the stored value is absent.
+     *
+     * Existing settings rows predate the analysis period column, so
+     * the stored value can be null. The owner always sees the period
+     * that is actually in effect.
+     */
+    private MessSettingsResponse toResponseWithDefaults(
+            MessSettings settings) {
+
+        MessSettingsResponse response =
+                messSettingsMapper.toResponse(
+                        settings
+                );
+
+        if (response.analysisPeriodDays() == null) {
+
+            return new MessSettingsResponse(
+                    response.settingsId(),
+                    response.lunchResponseCutoff(),
+                    response.dinnerResponseCutoff(),
+                    response.weeklyClosedDay(),
+                    response.weeklyLunchClosed(),
+                    response.weeklyDinnerClosed(),
+                    AnalysisPeriodResolver.DEFAULT_PERIOD_DAYS,
+                    response.createdAt(),
+                    response.updatedAt()
+            );
+        }
+
+        return response;
     }
 
     @Override
@@ -83,7 +119,7 @@ public class MessSettingsServiceImpl
 
         if (!changed) {
 
-            return messSettingsMapper.toResponse(
+            return toResponseWithDefaults(
                     settings
             );
         }
@@ -111,7 +147,7 @@ public class MessSettingsServiceImpl
                 )
         );
 
-        return messSettingsMapper.toResponse(
+        return toResponseWithDefaults(
                 updatedSettings
         );
     }
@@ -119,7 +155,6 @@ public class MessSettingsServiceImpl
     @Override
     public MessSettingsResponse updateWeeklySchedule(
             UpdateWeeklyScheduleRequest request) {
-
         validateWeeklySchedule(
                 request.weeklyClosedDay(),
                 request.weeklyLunchClosed(),
@@ -141,7 +176,7 @@ public class MessSettingsServiceImpl
 
         if (!changed) {
 
-            return messSettingsMapper.toResponse(
+            return toResponseWithDefaults(
                     settings
             );
         }
@@ -173,7 +208,49 @@ public class MessSettingsServiceImpl
                 )
         );
 
-        return messSettingsMapper.toResponse(
+        return toResponseWithDefaults(
+                updatedSettings
+        );
+    }
+
+    /**
+     * Updates the owner controlled menu intelligence analysis period.
+     *
+     * The analysis period is an internal owner preference, so
+     * customers are not notified when it changes.
+     */
+    @Override
+    public MessSettingsResponse updateAnalysisPeriod(
+            UpdateAnalysisPeriodRequest request) {
+
+        AnalysisPeriodResolver.validatePeriodDays(
+                request.analysisPeriodDays()
+        );
+
+        MessSettings settings =
+                getOrCreateSettings();
+
+        boolean changed =
+                !Objects.equals(
+                        settings.getAnalysisPeriodDays(),
+                        request.analysisPeriodDays()
+                );
+
+        if (!changed) {
+
+            return toResponseWithDefaults(
+                    settings
+            );
+        }
+
+        settings.setAnalysisPeriodDays(
+                request.analysisPeriodDays()
+        );
+
+        MessSettings updatedSettings =
+                messSettingsRepository.save(settings);
+
+        return toResponseWithDefaults(
                 updatedSettings
         );
     }

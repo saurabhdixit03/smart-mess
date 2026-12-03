@@ -1,5 +1,6 @@
 package com.smartmess.backend.repository;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.Query;
@@ -128,6 +129,9 @@ public interface DishFeedbackRatingRepository
      * empty Sabji slot is a property of the published menu and
      * cannot be derived from the rated dishes.
      *
+     * The date range restricts the observations to a single analysis
+     * window. A null start or end date leaves the window unbounded.
+     *
      * Results are restricted to the authenticated mess.
      */
     @Query("""
@@ -158,6 +162,8 @@ public interface DishFeedbackRatingRepository
             JOIN mealRecord.menu menu
 
             WHERE rating.mealFeedback.mess.messId = :messId
+              AND (:startDate IS NULL OR menu.menuDate >= :startDate)
+              AND (:endDate IS NULL OR menu.menuDate <= :endDate)
 
             ORDER BY
                 menu.menuDate DESC,
@@ -165,7 +171,9 @@ public interface DishFeedbackRatingRepository
                 rating.dish.dishId
             """)
     List<CombinationObservationProjection> getCombinationObservations(
-            @Param("messId") Long messId
+            @Param("messId") Long messId,
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate
     );
 
 }

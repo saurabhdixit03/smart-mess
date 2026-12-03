@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.entity.MessSettings;
 import com.smartmess.backend.repository.MessSettingsRepository;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 
 @Service
 public class MessConfigurationInitializer {
@@ -53,6 +54,9 @@ public class MessConfigurationInitializer {
         settings.setWeeklyClosedDay(null);
         settings.setWeeklyLunchClosed(false);
         settings.setWeeklyDinnerClosed(false);
+        settings.setAnalysisPeriodDays(
+                AnalysisPeriodResolver.DEFAULT_PERIOD_DAYS
+        );
 
         messSettingsRepository.save(settings);
     }

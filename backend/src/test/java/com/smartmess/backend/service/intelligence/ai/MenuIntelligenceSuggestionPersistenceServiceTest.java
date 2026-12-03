@@ -23,11 +23,14 @@ import com.smartmess.backend.entity.MenuIntelligenceSuggestion;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.enums.AnalysisRunStatus;
 import com.smartmess.backend.enums.DishCategory;
+import com.smartmess.backend.enums.IntelligenceCategory;
+import com.smartmess.backend.enums.IntelligenceCategoryStatus;
 import com.smartmess.backend.enums.MealSession;
 import com.smartmess.backend.repository.DishRepository;
 import com.smartmess.backend.repository.MenuIntelligenceAnalysisRunRepository;
 import com.smartmess.backend.repository.MenuIntelligenceSuggestionRepository;
 import com.smartmess.backend.repository.MessRepository;
+import com.smartmess.backend.service.intelligence.IntelligenceCategoryOutcome;
 import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceSuggestionPersistenceService;
 import com.smartmess.backend.service.intelligence.ai.ValidatedDishSuggestion;
 import com.smartmess.backend.service.intelligence.ai.ValidatedMenuFeedbackSuggestions;
@@ -348,6 +351,181 @@ class MenuIntelligenceSuggestionPersistenceServiceTest {
                 .save(run);
 
         verify(messRepository, never()).findById(any());
+    }
+
+    @Test
+    void shouldReuseInsufficientDataAnalysisRun() {
+
+        run.setStatus(AnalysisRunStatus.INSUFFICIENT_DATA);
+        run.setCompletedAt(LocalDateTime.now());
+
+        when(analysisRunRepository.findByMessAndPeriodForUpdate(
+                messId, periodStart, periodEnd))
+                .thenReturn(Optional.of(run));
+
+        when(analysisRunRepository.save(any(MenuIntelligenceAnalysisRun.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        Long result = persistenceService.startAnalysisRun(
+                messId, periodStart, periodEnd);
+
+        assertEquals(runId, result);
+        assertEquals(AnalysisRunStatus.IN_PROGRESS, run.getStatus());
+        assertNull(run.getCompletedAt());
+
+        verify(suggestionRepository)
+                .deleteAllByAnalysisRun_AnalysisRunId(runId);
+    }
+
+    @Test
+    void shouldReadLegacyRunRowWithNullCategoryColumns() {
+
+        /*
+         * A run row created before per-category statuses were
+         * recorded keeps null values in the category columns. Such a
+         * row must remain readable and reusable without failing.
+         */
+        run.setStatus(AnalysisRunStatus.FAILED);
+
+        assertNull(run.getDishIntelligenceStatus());
+        assertNull(run.getDishIntelligenceSkipReason());
+        assertNull(run.getOverallMealIntelligenceStatus());
+        assertNull(run.getMenuCombinationIntelligenceStatus());
+
+        when(analysisRunRepository.findByMessAndPeriodForUpdate(
+                messId, periodStart, periodEnd))
+                .thenReturn(Optional.of(run));
+
+        when(analysisRunRepository.save(any(MenuIntelligenceAnalysisRun.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        Long result = persistenceService.startAnalysisRun(
+                messId, periodStart, periodEnd);
+
+        assertEquals(runId, result);
+        assertEquals(AnalysisRunStatus.IN_PROGRESS, run.getStatus());
+
+        /*
+         * The null category statuses are preserved and never cause a
+         * failure.
+         */
+        assertNull(run.getDishIntelligenceStatus());
+        assertNull(run.getOverallMealIntelligenceStatus());
+        assertNull(run.getMenuCombinationIntelligenceStatus());
+    }
+
+    @Test
+    void shouldStillRejectDuplicateSuccessfulRun() {
+
+        run.setStatus(AnalysisRunStatus.SUCCESS);
+
+        when(analysisRunRepository.findByMessAndPeriodForUpdate(
+                messId, periodStart, periodEnd))
+                .thenReturn(Optional.of(run));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> persistenceService.startAnalysisRun(
+                        messId, periodStart, periodEnd)
+        );
+
+        verify(analysisRunRepository, never())
+                .save(any(MenuIntelligenceAnalysisRun.class));
+
+        verify(suggestionRepository, never())
+                .deleteAllByAnalysisRun_AnalysisRunId(anyLong());
+    }
+
+    @Test
+    void shouldCompleteRunAsInsufficientDataWithCategoryOutcomes() {
+
+        run.setStatus(AnalysisRunStatus.IN_PROGRESS);
+
+        when(analysisRunRepository.findById(runId))
+                .thenReturn(Optional.of(run));
+
+        when(analysisRunRepository.save(any(MenuIntelligenceAnalysisRun.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        persistenceService.completeAnalysisRunAsInsufficientData(
+                messId,
+                runId,
+                List.of(
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.DISH,
+                                "NO_ELIGIBLE_DISHES"),
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.OVERALL_MEAL,
+                                "INSUFFICIENT_OVERALL_COMMENTS"),
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.MENU_COMBINATION,
+                                "NO_ELIGIBLE_COMBINATIONS")
+                )
+        );
+
+        assertEquals(
+                AnalysisRunStatus.INSUFFICIENT_DATA,
+                run.getStatus()
+        );
+
+        assertEquals(
+                IntelligenceCategoryStatus.INELIGIBLE,
+                run.getDishIntelligenceStatus()
+        );
+
+        assertEquals(
+                "NO_ELIGIBLE_DISHES",
+                run.getDishIntelligenceSkipReason()
+        );
+
+        assertEquals(
+                IntelligenceCategoryStatus.INELIGIBLE,
+                run.getOverallMealIntelligenceStatus()
+        );
+
+        assertEquals(
+                IntelligenceCategoryStatus.INELIGIBLE,
+                run.getMenuCombinationIntelligenceStatus()
+        );
+
+        assertEquals(0, run.getSuggestionCount());
+        assertNotNull(run.getCompletedAt());
+    }
+
+    @Test
+    void shouldTreatNullCategoryStatusesAsNotEvaluated() {
+
+        run.setStatus(AnalysisRunStatus.IN_PROGRESS);
+
+        /*
+         * Runs created before per-category statuses were recorded keep
+         * a null status. A null must be read as NOT_EVALUATED and must
+         * never fail.
+         */
+        assertNull(run.getDishIntelligenceStatus());
+        assertNull(run.getOverallMealIntelligenceStatus());
+        assertNull(run.getMenuCombinationIntelligenceStatus());
+
+        when(analysisRunRepository.findById(runId))
+                .thenReturn(Optional.of(run));
+
+        when(analysisRunRepository.save(any(MenuIntelligenceAnalysisRun.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        persistenceService.completeAnalysisRunAsInsufficientData(
+                messId,
+                runId,
+                List.of()
+        );
+
+        assertEquals(
+                AnalysisRunStatus.INSUFFICIENT_DATA,
+                run.getStatus()
+        );
+
+        assertNull(run.getDishIntelligenceStatus());
+        assertNull(run.getOverallMealIntelligenceStatus());
+        assertNull(run.getMenuCombinationIntelligenceStatus());
     }
 
     @Test

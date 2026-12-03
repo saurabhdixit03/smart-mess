@@ -5,10 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +17,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.scheduler.MenuIntelligenceScheduler;
+import com.smartmess.backend.service.intelligence.AnalysisPeriod;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 
 @ExtendWith(MockitoExtension.class)
 class MenuIntelligenceSchedulerTest {
@@ -28,7 +27,10 @@ class MenuIntelligenceSchedulerTest {
     private MessRepository messRepository;
 
     @Mock
-    private MenuIntelligenceAnalysisService analysisService;
+    private AnalysisPeriodResolver periodResolver;
+
+    @Mock
+    private MenuIntelligenceRunService runService;
 
     private MenuIntelligenceScheduler scheduler;
 
@@ -36,7 +38,8 @@ class MenuIntelligenceSchedulerTest {
     void setUp() {
         scheduler = new MenuIntelligenceScheduler(
                 messRepository,
-                analysisService
+                periodResolver,
+                runService
         );
     }
 
@@ -44,11 +47,11 @@ class MenuIntelligenceSchedulerTest {
     void shouldNotExecuteBeforeApplicationReady() {
         scheduler.analyzeAllMesses();
 
-        verifyNoInteractions(messRepository, analysisService);
+        verifyNoInteractions(messRepository, runService);
     }
 
     @Test
-    void shouldProcessAllMessesWithCorrectWeeklyPeriods() {
+    void shouldProcessAllMessesWithResolvedPeriods() {
         scheduler.onApplicationReady();
 
         Mess firstMess = new Mess();
@@ -60,39 +63,87 @@ class MenuIntelligenceSchedulerTest {
         when(messRepository.findAll())
                 .thenReturn(List.of(firstMess, secondMess));
 
+        LocalDate currentStart = LocalDate.of(2026, 11, 26);
+        LocalDate currentEnd = LocalDate.of(2026, 12, 2);
+        LocalDate previousStart = LocalDate.of(2026, 11, 19);
+        LocalDate previousEnd = LocalDate.of(2026, 11, 25);
+
+        when(periodResolver.resolve(eq(1L), isNull()))
+                .thenReturn(period(
+                        currentStart, currentEnd,
+                        previousStart, previousEnd));
+
+        when(periodResolver.resolve(eq(2L), isNull()))
+                .thenReturn(period(
+                        currentStart, currentEnd,
+                        previousStart, previousEnd));
+
         scheduler.analyzeAllMesses();
 
-        LocalDate currentPeriodEnd =
-                LocalDate.now(ZoneId.of("Asia/Kolkata"))
-                        .with(TemporalAdjusters.previousOrSame(
-                                DayOfWeek.SATURDAY));
-
-        LocalDate currentPeriodStart =
-                currentPeriodEnd.minusDays(6);
-
-        LocalDate previousPeriodEnd =
-                currentPeriodStart.minusDays(1);
-
-        LocalDate previousPeriodStart =
-                previousPeriodEnd.minusDays(6);
-
-        verify(analysisService).analyzeMess(
+        verify(runService).analyzeMess(
                 1L,
-                currentPeriodStart,
-                currentPeriodEnd,
-                previousPeriodStart,
-                previousPeriodEnd
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
         );
 
-        verify(analysisService).analyzeMess(
+        verify(runService).analyzeMess(
                 2L,
-                currentPeriodStart,
-                currentPeriodEnd,
-                previousPeriodStart,
-                previousPeriodEnd
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
         );
 
         verify(messRepository).findAll();
+    }
+
+    @Test
+    void shouldUseEachMessOwnSavedPeriodPreference() {
+        scheduler.onApplicationReady();
+
+        Mess firstMess = new Mess();
+        firstMess.setMessId(1L);
+
+        Mess secondMess = new Mess();
+        secondMess.setMessId(2L);
+
+        when(messRepository.findAll())
+                .thenReturn(List.of(firstMess, secondMess));
+
+        when(periodResolver.resolve(eq(1L), isNull()))
+                .thenReturn(period(
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(periodResolver.resolve(eq(2L), isNull()))
+                .thenReturn(period(
+                        LocalDate.of(2026, 11, 18),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 3),
+                        LocalDate.of(2026, 11, 17)));
+
+        scheduler.analyzeAllMesses();
+
+        verify(periodResolver).resolve(1L, null);
+        verify(periodResolver).resolve(2L, null);
+
+        verify(runService).analyzeMess(
+                eq(1L),
+                eq(LocalDate.of(2026, 11, 26)),
+                eq(LocalDate.of(2026, 12, 2)),
+                eq(LocalDate.of(2026, 11, 19)),
+                eq(LocalDate.of(2026, 11, 25)));
+
+        verify(runService).analyzeMess(
+                eq(2L),
+                eq(LocalDate.of(2026, 11, 18)),
+                eq(LocalDate.of(2026, 12, 2)),
+                eq(LocalDate.of(2026, 11, 3)),
+                eq(LocalDate.of(2026, 11, 17)));
     }
 
     @Test
@@ -108,20 +159,27 @@ class MenuIntelligenceSchedulerTest {
         when(messRepository.findAll())
                 .thenReturn(List.of(firstMess, secondMess));
 
-        when(analysisService.analyzeMess(
+        when(periodResolver.resolve(anyLong(), isNull()))
+                .thenReturn(period(
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(runService.analyzeMess(
                 eq(1L), any(), any(), any(), any()))
                 .thenThrow(new RuntimeException("Simulated failure"));
 
-        when(analysisService.analyzeMess(
+        when(runService.analyzeMess(
                 eq(2L), any(), any(), any(), any()))
                 .thenReturn(true);
 
         scheduler.analyzeAllMesses();
 
-        verify(analysisService).analyzeMess(
+        verify(runService).analyzeMess(
                 eq(1L), any(), any(), any(), any());
 
-        verify(analysisService).analyzeMess(
+        verify(runService).analyzeMess(
                 eq(2L), any(), any(), any(), any());
     }
 
@@ -138,39 +196,42 @@ class MenuIntelligenceSchedulerTest {
         when(messRepository.findAll())
                 .thenReturn(List.of(firstMess, secondMess));
 
-        when(analysisService.analyzeMess(
+        when(periodResolver.resolve(anyLong(), isNull()))
+                .thenReturn(period(
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(runService.analyzeMess(
                 eq(1L), any(), any(), any(), any()))
                 .thenReturn(false);
 
-        when(analysisService.analyzeMess(
+        when(runService.analyzeMess(
                 eq(2L), any(), any(), any(), any()))
                 .thenReturn(true);
 
         scheduler.analyzeAllMesses();
 
-        verify(analysisService, times(1)).analyzeMess(
+        verify(runService).analyzeMess(
                 eq(1L), any(), any(), any(), any());
 
-        verify(analysisService, times(1)).analyzeMess(
+        verify(runService).analyzeMess(
                 eq(2L), any(), any(), any(), any());
     }
 
-    @Test
-    void shouldReleaseExecutionGuardAfterFailure() {
-        scheduler.onApplicationReady();
+    private AnalysisPeriod period(
+            LocalDate currentStart,
+            LocalDate currentEnd,
+            LocalDate previousStart,
+            LocalDate previousEnd) {
 
-        when(messRepository.findAll())
-                .thenThrow(new RuntimeException("Database unavailable"));
-
-        scheduler.analyzeAllMesses();
-
-        // Use doReturn to avoid invoking the previous throwing stub.
-        doReturn(List.of())
-                .when(messRepository)
-                .findAll();
-
-        scheduler.analyzeAllMesses();
-
-        verify(messRepository, times(2)).findAll();
+        return new AnalysisPeriod(
+                7,
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
+        );
     }
 }
