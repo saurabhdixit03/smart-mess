@@ -1,3 +1,5 @@
+import { resolveSavedAnalysisPeriod as resolveSettingsAnalysisPeriod } from "@/features/owner/settings/utils";
+
 import type {
   AnalysisRunStatus,
   HistoryMonths,
@@ -7,6 +9,7 @@ import type {
   MealSessionFilter,
   MenuCombinationComparison,
   MenuCombinationStatistics,
+  MenuCombinationSuggestion,
   MenuCombinationTrend,
   PerformanceClassification,
 } from "../types";
@@ -83,6 +86,54 @@ export function formatComparisonCombinationName(
     comparison.sabjiOneDishName,
     comparison.sabjiTwoDishName
   );
+}
+
+/**
+ * The display name of a combination from its suggestion.
+ *
+ * The primary pair is exposed in canonical sorted order, which is not
+ * the original Sabji slot order.
+ */
+export function formatSuggestionCombinationName(
+  suggestion: MenuCombinationSuggestion
+): string {
+  return formatCombinationName(
+    suggestion.sabjiOneDishName,
+    suggestion.sabjiTwoDishName
+  );
+}
+
+/**
+ * The short label of a historical month.
+ *
+ * The backend reports a month as "YYYY-MM". Only months that contain
+ * data are reported, so a missing month is a gap rather than a zero.
+ */
+export function formatHistoryMonth(month: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(month);
+
+  if (!match) {
+    return month;
+  }
+
+  const year = Number(match[1]);
+  const monthNumber = Number(match[2]);
+
+  if (monthNumber < 1 || monthNumber > 12) {
+    return month;
+  }
+
+  const date = new Date(Date.UTC(year, monthNumber - 1, 1));
+
+  if (Number.isNaN(date.getTime())) {
+    return month;
+  }
+
+  return date.toLocaleDateString("en-IN", {
+    month: "short",
+    year: "2-digit",
+    timeZone: "UTC",
+  });
 }
 
 /**
@@ -174,6 +225,32 @@ export function hasTrendEvidence(
 }
 
 /**
+ * The direction of a trend, used for the visual treatment.
+ *
+ * A trend without evidence has no direction, because a direction
+ * would imply a movement that was never measured.
+ */
+export type TrendDirection = "up" | "down" | "flat" | "none";
+
+export function getTrendDirection(
+  trend: MenuCombinationTrend
+): TrendDirection {
+  switch (trend) {
+    case "IMPROVED":
+      return "up";
+
+    case "DECLINED":
+      return "down";
+
+    case "STABLE":
+      return "flat";
+
+    default:
+      return "none";
+  }
+}
+
+/**
  * The display label of an analysis run status.
  */
 export function formatRunStatus(
@@ -262,17 +339,6 @@ export const MEAL_SESSION_FILTER_OPTIONS: readonly MealSessionFilter[] =
   ["ALL", "LUNCH", "DINNER"];
 
 /**
- * The supported saved analysis periods.
- */
-export const ANALYSIS_PERIOD_OPTIONS = [7, 15, 30] as const;
-
-/**
- * The default analysis period, used when a mess has no saved
- * preference.
- */
-export const DEFAULT_ANALYSIS_PERIOD_DAYS = 7;
-
-/**
  * The number of calendar months included in the historical window.
  */
 export const DEFAULT_HISTORY_MONTHS: HistoryMonths = 6;
@@ -303,16 +369,11 @@ export function totalRatingDistribution(
  * The resolved saved analysis period of a mess.
  *
  * A mess without a saved preference uses the default of seven days.
+ * The resolution itself lives in the settings feature, because the
+ * saved preference is a settings value.
  */
 export function resolveSavedAnalysisPeriod(
   analysisPeriodDays: number | null | undefined
 ): number {
-  if (
-    analysisPeriodDays === null ||
-    analysisPeriodDays === undefined
-  ) {
-    return DEFAULT_ANALYSIS_PERIOD_DAYS;
-  }
-
-  return analysisPeriodDays;
+  return resolveSettingsAnalysisPeriod(analysisPeriodDays);
 }
