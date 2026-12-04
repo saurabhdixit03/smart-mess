@@ -554,6 +554,14 @@ Extend `MenuIntelligenceAnalysisRun` with:
 
 Choose a maintainable representation consistent with the existing entity and API conventions.
 
+### 10.2.1 Category status storage
+
+The three category status fields use native MySQL ENUM mapping through `@Enumerated(EnumType.STRING)`, which is the convention used by every enum column in this schema. The permitted values are derived from the Java enum constants, so the `length` attribute is not the storage type for a mapped enum.
+
+The category status columns are nullable, so they can be added to an existing table without a destructive constraint change. Analysis runs created before the per-category statuses existed keep a null value, which is read as `NOT_EVALUATED`.
+
+Adding a new category status requires updating the Java enum and the database schema together. The schema update is applied when the application starts, so the column accepts the new value before it can be written. The category skip reasons are stored as `VARCHAR(64)`.
+
 ## 10.3 MessSettings
 
 Add `analysisPeriodDays`, defaulting to 7.

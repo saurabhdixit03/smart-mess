@@ -84,6 +84,17 @@ public class MenuIntelligenceAnalysisRun extends BaseEntity {
      * existing table without a destructive constraint change. Analysis
      * runs created before per-category statuses were recorded keep a
      * null value, which is read as NOT_EVALUATED.
+     *
+     * The three category status fields use native MySQL ENUM mapping
+     * through @Enumerated(EnumType.STRING), which is the convention
+     * used by every enum column in this schema. The length attribute
+     * is not the storage type for a mapped enum; MySQL derives the
+     * allowed values from the Java enum constants.
+     *
+     * Adding a new category status therefore requires updating the
+     * Java enum and the database schema together. The schema update
+     * is applied when the application starts, so the column always
+     * accepts the new value before it can be written.
      */
 
     @Enumerated(EnumType.STRING)
