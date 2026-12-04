@@ -16,7 +16,13 @@ import com.smartmess.backend.dto.response.ApiResponse;
 import com.smartmess.backend.dto.response.DishFeedbackAnalyticsResponse;
 import com.smartmess.backend.dto.response.DishIntelligenceResponse;
 import com.smartmess.backend.dto.response.DishRatingAnalyticsResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationComparisonResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationHistoryResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationStatisticsResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationSuggestionResponse;
+import com.smartmess.backend.dto.response.ai.MenuIntelligenceCategoryStatusResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceOverviewResponse;
+import com.smartmess.backend.enums.MealSession;
 import com.smartmess.backend.service.MenuIntelligenceService;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceTriggerService;
@@ -72,6 +78,63 @@ public class MenuIntelligenceController {
 
         return ResponseEntity.ok(
                 menuIntelligenceService.getIntelligenceOverview());
+    }
+
+    @GetMapping("/combinations")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<List<MenuCombinationSuggestionResponse>>
+            getCombinationSuggestions(
+            @RequestParam(required = false) MealSession mealSession) {
+
+        return ResponseEntity.ok(
+                menuIntelligenceService.getCombinationSuggestions(
+                        mealSession));
+    }
+
+    @GetMapping("/combinations/statistics")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<List<MenuCombinationStatisticsResponse>>
+            getCombinationStatistics(
+            @RequestParam(required = false) MealSession mealSession,
+            @RequestParam(required = false) Integer months) {
+
+        return ResponseEntity.ok(
+                menuIntelligenceService.getCombinationStatistics(
+                        mealSession,
+                        months));
+    }
+
+    @GetMapping("/combinations/history")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<List<MenuCombinationHistoryResponse>>
+            getCombinationHistory(
+            @RequestParam(required = false) MealSession mealSession,
+            @RequestParam(required = false) Integer months) {
+
+        return ResponseEntity.ok(
+                menuIntelligenceService.getCombinationHistory(
+                        mealSession,
+                        months));
+    }
+
+    @GetMapping("/combinations/comparison")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<List<MenuCombinationComparisonResponse>>
+            getCombinationComparison(
+            @RequestParam(required = false) MealSession mealSession) {
+
+        return ResponseEntity.ok(
+                menuIntelligenceService.getCombinationComparison(
+                        mealSession));
+    }
+
+    @GetMapping("/categories")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<MenuIntelligenceCategoryStatusResponse>
+            getCategoryStatuses() {
+
+        return ResponseEntity.ok(
+                menuIntelligenceService.getCategoryStatuses());
     }
 
     @PostMapping("/analyze")

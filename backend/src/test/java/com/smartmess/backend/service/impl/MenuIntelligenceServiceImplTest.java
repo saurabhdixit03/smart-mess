@@ -3,31 +3,58 @@ package com.smartmess.backend.service.impl;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartmess.backend.dto.response.DishIntelligenceResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationComparisonResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationHistoryResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationStatisticsResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationSuggestionResponse;
+import com.smartmess.backend.dto.response.ai.MenuIntelligenceCategoryStatusResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceOverviewResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceSuggestionResponse;
 import com.smartmess.backend.entity.Dish;
 import com.smartmess.backend.entity.MenuIntelligenceAnalysisRun;
+import com.smartmess.backend.entity.MenuIntelligenceCombinationSuggestion;
 import com.smartmess.backend.entity.MenuIntelligenceSuggestion;
 import com.smartmess.backend.enums.AnalysisRunStatus;
+import com.smartmess.backend.enums.IntelligenceCategory;
+import com.smartmess.backend.enums.IntelligenceCategoryStatus;
+import com.smartmess.backend.enums.MealOption;
+import com.smartmess.backend.enums.MealSession;
 import com.smartmess.backend.enums.SuggestionPriority;
 import com.smartmess.backend.repository.DishFeedbackRatingRepository;
 import com.smartmess.backend.repository.DishRepository;
 import com.smartmess.backend.repository.MealFeedbackRepository;
 import com.smartmess.backend.repository.MenuIntelligenceAnalysisRunRepository;
+import com.smartmess.backend.repository.MenuIntelligenceCombinationSuggestionRepository;
 import com.smartmess.backend.repository.MenuIntelligenceSuggestionRepository;
 import com.smartmess.backend.repository.projection.DishFeedbackAnalyticsProjection;
 import com.smartmess.backend.repository.projection.DishRatingAnalyticsProjection;
 import com.smartmess.backend.security.CustomerSecurity;
+import com.smartmess.backend.service.intelligence.AnalysisPeriod;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
+import com.smartmess.backend.service.intelligence.IntelligenceCategoryExplanationResolver;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
+import com.smartmess.backend.service.intelligence.combination.CombinationDishSnapshotParser;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationAnalyticsService;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationComparisonCalculator;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationSummary;
+import com.smartmess.backend.service.intelligence.combination.MonthlyCombinationSummary;
+import com.smartmess.backend.service.intelligence.combination.PerformanceClassification;
 
 class MenuIntelligenceServiceImplTest {
 
@@ -38,10 +65,28 @@ class MenuIntelligenceServiceImplTest {
     private MenuIntelligenceContextBuilder contextBuilder;
     private MenuIntelligenceAnalysisRunRepository analysisRunRepository;
     private MenuIntelligenceSuggestionRepository suggestionRepository;
+    private MenuIntelligenceCombinationSuggestionRepository
+            combinationSuggestionRepository;
+    private MenuCombinationAnalyticsService analyticsService;
+    private MenuCombinationComparisonCalculator comparisonCalculator;
+    private CombinationDishSnapshotParser snapshotParser;
+    private IntelligenceCategoryExplanationResolver explanationResolver;
+    private AnalysisPeriodResolver periodResolver;
 
     private MenuIntelligenceServiceImpl service;
 
     private final Long messId = 11L;
+
+    /*
+     * A fixed clock in the application time zone. The instant is
+     * 2026-12-03T10:00:00+05:30, so the last completed day is
+     * 2026-12-02.
+     */
+    private static final Clock FIXED_CLOCK =
+            Clock.fixed(
+                    Instant.parse("2026-12-03T04:30:00Z"),
+                    ZoneId.of("Asia/Kolkata")
+            );
 
     @BeforeEach
     void setUp() {
@@ -52,6 +97,15 @@ class MenuIntelligenceServiceImplTest {
         contextBuilder = mock(MenuIntelligenceContextBuilder.class);
         analysisRunRepository = mock(MenuIntelligenceAnalysisRunRepository.class);
         suggestionRepository = mock(MenuIntelligenceSuggestionRepository.class);
+        combinationSuggestionRepository =
+                mock(MenuIntelligenceCombinationSuggestionRepository.class);
+        analyticsService = mock(MenuCombinationAnalyticsService.class);
+        comparisonCalculator = new MenuCombinationComparisonCalculator();
+        snapshotParser = new CombinationDishSnapshotParser(
+                new ObjectMapper());
+        explanationResolver =
+                new IntelligenceCategoryExplanationResolver();
+        periodResolver = mock(AnalysisPeriodResolver.class);
 
         service = new MenuIntelligenceServiceImpl(
                 dishFeedbackRatingRepository,
@@ -60,7 +114,14 @@ class MenuIntelligenceServiceImplTest {
                 customerSecurity,
                 contextBuilder,
                 analysisRunRepository,
-                suggestionRepository
+                suggestionRepository,
+                combinationSuggestionRepository,
+                analyticsService,
+                comparisonCalculator,
+                snapshotParser,
+                explanationResolver,
+                periodResolver,
+                FIXED_CLOCK
         );
 
         when(customerSecurity.getCurrentMessId()).thenReturn(messId);
@@ -306,6 +367,674 @@ class MenuIntelligenceServiceImplTest {
         verify(dishFeedbackRatingRepository).getDishRatingAnalytics(messId);
         verify(mealFeedbackRepository).getDishFeedbackAnalytics(messId);
         verify(suggestionRepository).findLatestSuggestionsByMessId(messId);
+    }
+
+    @Test
+    void shouldReturnCombinationSuggestionsOfTheLatestSuccessfulRun() {
+
+        MenuIntelligenceCombinationSuggestion suggestion =
+                combinationSuggestion(
+                        "LUNCH|12|34",
+                        MealSession.LUNCH);
+
+        when(combinationSuggestionRepository
+                .findLatestSuggestionsByMessId(messId))
+                .thenReturn(List.of(suggestion));
+
+        List<MenuCombinationSuggestionResponse> response =
+                service.getCombinationSuggestions(null);
+
+        assertEquals(1, response.size());
+
+        MenuCombinationSuggestionResponse first = response.get(0);
+
+        assertEquals("LUNCH|12|34", first.combinationSignature());
+        assertEquals(MealSession.LUNCH, first.mealSession());
+        assertEquals(12L, first.sabjiOneDishId());
+        assertEquals("Aloo Gobi", first.sabjiOneDishName());
+        assertEquals(34L, first.sabjiTwoDishId());
+        assertEquals("Paneer Masala", first.sabjiTwoDishName());
+        assertEquals(SuggestionPriority.HIGH, first.priority());
+
+        /*
+         * The raw snapshot is returned together with the parsed slot
+         * roles.
+         */
+        assertNotNull(first.dishSnapshot());
+        assertNotNull(first.originalSlots());
+        assertEquals(
+                34L,
+                first.originalSlots().sabjiOne().dishId());
+        assertEquals(
+                "Paneer Masala",
+                first.originalSlots().sabjiOne().dishName());
+
+        verify(customerSecurity).getCurrentMessId();
+
+        verify(combinationSuggestionRepository)
+                .findLatestSuggestionsByMessId(messId);
+    }
+
+    @Test
+    void shouldFilterCombinationSuggestionsByMealSession() {
+
+        MenuIntelligenceCombinationSuggestion lunch =
+                combinationSuggestion(
+                        "LUNCH|12|34",
+                        MealSession.LUNCH);
+
+        MenuIntelligenceCombinationSuggestion dinner =
+                combinationSuggestion(
+                        "DINNER|12|34",
+                        MealSession.DINNER);
+
+        when(combinationSuggestionRepository
+                .findLatestSuggestionsByMessId(messId))
+                .thenReturn(List.of(lunch, dinner));
+
+        List<MenuCombinationSuggestionResponse> response =
+                service.getCombinationSuggestions(MealSession.DINNER);
+
+        assertEquals(1, response.size());
+        assertEquals("DINNER|12|34", response.get(0).combinationSignature());
+    }
+
+    @Test
+    void shouldReportLegacyRunWithNullCategoryStatusesAsNotEvaluated() {
+
+        MenuIntelligenceAnalysisRun legacyRun =
+                new MenuIntelligenceAnalysisRun();
+
+        legacyRun.setStatus(AnalysisRunStatus.SUCCESS);
+        legacyRun.setPeriodStart(LocalDate.of(2026, 11, 26));
+        legacyRun.setPeriodEnd(LocalDate.of(2026, 12, 2));
+
+        /*
+         * A run created before the per-category statuses were
+         * recorded keeps null values in the category columns.
+         */
+        assertNull(legacyRun.getDishIntelligenceStatus());
+        assertNull(legacyRun.getOverallMealIntelligenceStatus());
+        assertNull(legacyRun.getMenuCombinationIntelligenceStatus());
+
+        when(analysisRunRepository
+                .findFirstByMess_MessIdAndStatusInOrderByAnalysisRunIdDesc(
+                        messId,
+                        List.of(
+                                AnalysisRunStatus.SUCCESS,
+                                AnalysisRunStatus.INSUFFICIENT_DATA,
+                                AnalysisRunStatus.FAILED)))
+                .thenReturn(Optional.of(legacyRun));
+
+        MenuIntelligenceCategoryStatusResponse response =
+                service.getCategoryStatuses();
+
+        assertNotNull(response);
+        assertEquals(3, response.categories().size());
+
+        for (MenuIntelligenceCategoryStatusResponse.CategoryStatus category
+                : response.categories()) {
+
+            assertEquals(
+                    IntelligenceCategoryStatus.NOT_EVALUATED,
+                    category.status());
+            assertNull(category.skipReason());
+            assertNotNull(category.explanation());
+        }
+    }
+
+    @Test
+    void shouldReportSkipReasonsAndExplanationsOfTheLatestRun() {
+
+        MenuIntelligenceAnalysisRun run =
+                new MenuIntelligenceAnalysisRun();
+
+        run.setStatus(AnalysisRunStatus.INSUFFICIENT_DATA);
+        run.setPeriodStart(LocalDate.of(2026, 11, 26));
+        run.setPeriodEnd(LocalDate.of(2026, 12, 2));
+        run.setDishIntelligenceStatus(
+                IntelligenceCategoryStatus.ELIGIBLE);
+        run.setOverallMealIntelligenceStatus(
+                IntelligenceCategoryStatus.INELIGIBLE);
+        run.setOverallMealIntelligenceSkipReason(
+                "INSUFFICIENT_OVERALL_COMMENTS");
+        run.setMenuCombinationIntelligenceStatus(
+                IntelligenceCategoryStatus.INELIGIBLE);
+        run.setMenuCombinationIntelligenceSkipReason(
+                "NO_ELIGIBLE_COMBINATIONS");
+
+        when(analysisRunRepository
+                .findFirstByMess_MessIdAndStatusInOrderByAnalysisRunIdDesc(
+                        messId,
+                        List.of(
+                                AnalysisRunStatus.SUCCESS,
+                                AnalysisRunStatus.INSUFFICIENT_DATA,
+                                AnalysisRunStatus.FAILED)))
+                .thenReturn(Optional.of(run));
+
+        MenuIntelligenceCategoryStatusResponse response =
+                service.getCategoryStatuses();
+
+        assertEquals(
+                AnalysisRunStatus.INSUFFICIENT_DATA,
+                response.runStatus());
+
+        Map<IntelligenceCategory, MenuIntelligenceCategoryStatusResponse
+                .CategoryStatus> byCategory =
+                response.categories().stream()
+                        .collect(Collectors.toMap(
+                                MenuIntelligenceCategoryStatusResponse
+                                        .CategoryStatus::category,
+                                category -> category));
+
+        MenuIntelligenceCategoryStatusResponse.CategoryStatus dish =
+                byCategory.get(IntelligenceCategory.DISH);
+
+        assertEquals(
+                IntelligenceCategoryStatus.ELIGIBLE,
+                dish.status());
+        assertNull(dish.skipReason());
+
+        MenuIntelligenceCategoryStatusResponse.CategoryStatus overall =
+                byCategory.get(IntelligenceCategory.OVERALL_MEAL);
+
+        assertEquals(
+                IntelligenceCategoryStatus.INELIGIBLE,
+                overall.status());
+        assertEquals(
+                "INSUFFICIENT_OVERALL_COMMENTS",
+                overall.skipReason());
+        assertNotNull(overall.explanation());
+
+        MenuIntelligenceCategoryStatusResponse.CategoryStatus combination =
+                byCategory.get(IntelligenceCategory.MENU_COMBINATION);
+
+        assertEquals(
+                IntelligenceCategoryStatus.INELIGIBLE,
+                combination.status());
+        assertEquals(
+                "NO_ELIGIBLE_COMBINATIONS",
+                combination.skipReason());
+        assertNotNull(combination.explanation());
+    }
+
+    @Test
+    void shouldReportNoCategoriesWhenNoRunHasReachedATerminalState() {
+
+        when(analysisRunRepository
+                .findFirstByMess_MessIdAndStatusInOrderByAnalysisRunIdDesc(
+                        messId,
+                        List.of(
+                                AnalysisRunStatus.SUCCESS,
+                                AnalysisRunStatus.INSUFFICIENT_DATA,
+                                AnalysisRunStatus.FAILED)))
+                .thenReturn(Optional.empty());
+
+        MenuIntelligenceCategoryStatusResponse response =
+                service.getCategoryStatuses();
+
+        assertNotNull(response);
+        assertNull(response.runStatus());
+        assertEquals(3, response.categories().size());
+
+        for (MenuIntelligenceCategoryStatusResponse.CategoryStatus category
+                : response.categories()) {
+
+            assertEquals(
+                    IntelligenceCategoryStatus.NOT_EVALUATED,
+                    category.status());
+        }
+    }
+
+    @Test
+    void shouldReturnCombinationStatisticsOfTheHistoricalWindow() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.8)));
+
+        List<MenuCombinationStatisticsResponse> response =
+                service.getCombinationStatistics(null, 6);
+
+        assertEquals(1, response.size());
+
+        MenuCombinationStatisticsResponse first = response.get(0);
+
+        assertEquals("LUNCH|12|34", first.combinationSignature());
+        assertEquals(4L, first.menuOccurrences());
+        assertEquals(9L, first.feedbackSubmissions());
+        assertEquals(6L, first.distinctCustomers());
+        assertEquals(9L, first.derivedRatingCount());
+        assertEquals(3.8, first.derivedAverageRating());
+
+        /*
+         * The distribution buckets are exhaustive, so their total is
+         * the number of derived ratings.
+         */
+        assertEquals(
+                first.derivedRatingCount(),
+                first.oneStarCount()
+                        + first.twoStarCount()
+                        + first.threeStarCount()
+                        + first.fourStarCount()
+                        + first.fiveStarCount());
+    }
+
+    @Test
+    void shouldResolveTheHistoricalWindowIndependentlyOfTheAnalysisPeriod() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of());
+
+        service.getCombinationStatistics(null, 6);
+
+        /*
+         * The window starts on the first day of the earliest month
+         * and ends on the last completed day. The saved AI analysis
+         * period is never consulted.
+         */
+        verify(analyticsService).calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2));
+
+        verify(periodResolver, never()).resolve(any(), any());
+    }
+
+    @Test
+    void shouldUseTheDefaultHistoricalWindowWhenNoMonthsAreRequested() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of());
+
+        service.getCombinationStatistics(null, null);
+
+        verify(analyticsService).calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2));
+    }
+
+    @Test
+    void shouldCapTheHistoricalWindowAtTheMaximumNumberOfMonths() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2025, 1, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of());
+
+        service.getCombinationStatistics(null, 500);
+
+        verify(analyticsService).calculateStatistics(
+                messId,
+                LocalDate.of(2025, 1, 1),
+                LocalDate.of(2026, 12, 2));
+    }
+
+    @Test
+    void shouldReturnMonthlyHistoryBuckets() {
+
+        when(analyticsService.calculateHistory(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        new MonthlyCombinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                YearMonth.of(2026, 11),
+                                3L,
+                                7L,
+                                7L,
+                                3.9),
+                        new MonthlyCombinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                YearMonth.of(2026, 12),
+                                2L,
+                                4L,
+                                4L,
+                                3.5)));
+
+        List<MenuCombinationHistoryResponse> response =
+                service.getCombinationHistory(null, 6);
+
+        assertEquals(2, response.size());
+        assertEquals("2026-11", response.get(0).month());
+        assertEquals(3L, response.get(0).menuOccurrences());
+        assertEquals(7L, response.get(0).feedbackSubmissions());
+        assertEquals(3.9, response.get(0).derivedAverageRating());
+        assertEquals("2026-12", response.get(1).month());
+    }
+
+    @Test
+    void shouldReturnOnlyTheMonthsThatContainData() {
+
+        when(analyticsService.calculateHistory(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        new MonthlyCombinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                YearMonth.of(2026, 11),
+                                3L,
+                                7L,
+                                7L,
+                                3.9)));
+
+        List<MenuCombinationHistoryResponse> response =
+                service.getCombinationHistory(null, 6);
+
+        /*
+         * A month without data is omitted rather than reported with a
+         * zero value.
+         */
+        assertEquals(1, response.size());
+        assertEquals("2026-11", response.get(0).month());
+    }
+
+    @Test
+    void shouldCompareTheCurrentAndPreviousAnalysisWindows() {
+
+        when(periodResolver.resolve(messId, null))
+                .thenReturn(new AnalysisPeriod(
+                        7,
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 26),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                4.2)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 19),
+                LocalDate.of(2026, 11, 25)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.5)));
+
+        List<MenuCombinationComparisonResponse> response =
+                service.getCombinationComparison(null);
+
+        assertEquals(1, response.size());
+
+        MenuCombinationComparisonResponse first = response.get(0);
+
+        assertEquals("LUNCH|12|34", first.combinationSignature());
+        assertEquals(4.2, first.currentPeriod().derivedAverageRating());
+        assertEquals(3.5, first.previousPeriod().derivedAverageRating());
+        assertEquals("IMPROVED", first.trend());
+    }
+
+    @Test
+    void shouldReportInsufficientDataWhenEitherWindowHasNoDerivedRatings() {
+
+        when(periodResolver.resolve(messId, null))
+                .thenReturn(new AnalysisPeriod(
+                        7,
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 26),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                4.2)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 19),
+                LocalDate.of(2026, 11, 25)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                0L,
+                                null)));
+
+        List<MenuCombinationComparisonResponse> response =
+                service.getCombinationComparison(null);
+
+        assertEquals(1, response.size());
+        assertEquals("INSUFFICIENT_DATA", response.get(0).trend());
+    }
+
+    @Test
+    void shouldIncludeCombinationsThatOnlyAppearInThePreviousWindow() {
+
+        when(periodResolver.resolve(messId, null))
+                .thenReturn(new AnalysisPeriod(
+                        7,
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 26),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of());
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 19),
+                LocalDate.of(2026, 11, 25)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.5)));
+
+        List<MenuCombinationComparisonResponse> response =
+                service.getCombinationComparison(null);
+
+        assertEquals(1, response.size());
+        assertNull(response.get(0).currentPeriod());
+        assertNotNull(response.get(0).previousPeriod());
+        assertEquals("INSUFFICIENT_DATA", response.get(0).trend());
+    }
+
+    @Test
+    void shouldNeverMergeLunchAndDinnerInTheComparison() {
+
+        when(periodResolver.resolve(messId, null))
+                .thenReturn(new AnalysisPeriod(
+                        7,
+                        LocalDate.of(2026, 11, 26),
+                        LocalDate.of(2026, 12, 2),
+                        LocalDate.of(2026, 11, 19),
+                        LocalDate.of(2026, 11, 25)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 26),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                4.2),
+                        combinationSummary(
+                                "DINNER|12|34",
+                                MealSession.DINNER,
+                                9L,
+                                3.0)));
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 11, 19),
+                LocalDate.of(2026, 11, 25)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.5),
+                        combinationSummary(
+                                "DINNER|12|34",
+                                MealSession.DINNER,
+                                9L,
+                                3.0)));
+
+        List<MenuCombinationComparisonResponse> response =
+                service.getCombinationComparison(null);
+
+        assertEquals(2, response.size());
+        assertEquals(
+                MealSession.LUNCH,
+                response.get(0).mealSession());
+        assertEquals(
+                MealSession.DINNER,
+                response.get(1).mealSession());
+    }
+
+    @Test
+    void shouldAlwaysScopeEveryCombinationQueryToTheAuthenticatedMess() {
+
+        when(combinationSuggestionRepository
+                .findLatestSuggestionsByMessId(messId))
+                .thenReturn(List.of());
+
+        when(analyticsService.calculateStatistics(
+                anyLong(), any(), any()))
+                .thenReturn(List.of());
+
+        when(analyticsService.calculateHistory(
+                anyLong(), any(), any()))
+                .thenReturn(List.of());
+
+        service.getCombinationSuggestions(null);
+        service.getCombinationStatistics(null, 6);
+        service.getCombinationHistory(null, 6);
+
+        verify(combinationSuggestionRepository)
+                .findLatestSuggestionsByMessId(messId);
+
+        verify(analyticsService).calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2));
+
+        verify(analyticsService).calculateHistory(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2));
+    }
+
+    private MenuIntelligenceCombinationSuggestion
+            combinationSuggestion(
+            String signature,
+            MealSession mealSession) {
+
+        MenuIntelligenceCombinationSuggestion suggestion =
+                new MenuIntelligenceCombinationSuggestion();
+
+        suggestion.setCombinationSignature(signature);
+        suggestion.setMealSession(mealSession);
+        suggestion.setSabjiOneDishId(12L);
+        suggestion.setSabjiOneDishName("Aloo Gobi");
+        suggestion.setSabjiTwoDishId(34L);
+        suggestion.setSabjiTwoDishName("Paneer Masala");
+        suggestion.setObservation("The combination performs consistently.");
+        suggestion.setRecommendation("Keep this combination in rotation.");
+        suggestion.setPriority(SuggestionPriority.HIGH);
+        suggestion.setPeriodStart(LocalDate.of(2026, 11, 26));
+        suggestion.setPeriodEnd(LocalDate.of(2026, 12, 2));
+
+        /*
+         * The canonical pair is in sorted order, while the original
+         * slot roles are in the observed order.
+         */
+        suggestion.setDishSnapshot("""
+                {
+                  "combinationKey": "LUNCH|12|34",
+                  "mealSession": "LUNCH",
+                  "canonicalPair": [
+                    {"dishId": 12, "dishName": "Aloo Gobi"},
+                    {"dishId": 34, "dishName": "Paneer Masala"}
+                  ],
+                  "originalSlots": {
+                    "SABJI_ONE": {"dishId": 34, "dishName": "Paneer Masala"},
+                    "SABJI_TWO": {"dishId": 12, "dishName": "Aloo Gobi"}
+                  }
+                }
+                """);
+
+        return suggestion;
+    }
+
+    private MenuCombinationSummary combinationSummary(
+            String signature,
+            MealSession mealSession,
+            long derivedRatingCount,
+            Double derivedAverageRating) {
+
+        return new MenuCombinationSummary(
+                signature,
+                mealSession,
+                12L,
+                "Aloo Gobi",
+                34L,
+                "Paneer Masala",
+                4L,
+                9L,
+                6L,
+                derivedRatingCount,
+                derivedAverageRating,
+                0L,
+                1L,
+                2L,
+                3L,
+                derivedRatingCount - 6,
+                derivedRatingCount < 2 ? null : 0.82,
+                derivedRatingCount < 2
+                        ? null
+                        : PerformanceClassification.CONSISTENTLY_POPULAR,
+                Map.of(MealOption.FULL, 9L),
+                null,
+                List.of(),
+                List.of(),
+                List.of()
+        );
     }
 
     @Test
