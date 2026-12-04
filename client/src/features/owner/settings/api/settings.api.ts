@@ -5,6 +5,7 @@ import { SETTINGS_API_ENDPOINT } from "../constants";
 import type {
   ApiResponse,
   MessSettingsResponse,
+  UpdateAnalysisPeriodRequest,
   UpdateResponseWindowRequest,
   UpdateWeeklyScheduleRequest,
 } from "../types";
@@ -30,6 +31,21 @@ export const settingsApi = {
   ) {
     return api.put<ApiResponse<MessSettingsResponse>>(
       `${SETTINGS_API_ENDPOINT}/weekly-schedule`,
+      payload
+    );
+  },
+
+  /**
+   * Saves the analysis period preference of the mess.
+   *
+   * The saved preference is used by the scheduled and the manual
+   * analysis by default.
+   */
+  updateAnalysisPeriod(
+    payload: UpdateAnalysisPeriodRequest
+  ) {
+    return api.put<ApiResponse<MessSettingsResponse>>(
+      `${SETTINGS_API_ENDPOINT}/analysis-period`,
       payload
     );
   },
