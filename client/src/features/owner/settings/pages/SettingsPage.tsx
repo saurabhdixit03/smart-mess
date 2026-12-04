@@ -10,6 +10,7 @@ import {
   IndianRupee,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 
@@ -18,6 +19,7 @@ import Modal from "@/components/common/ui/Modal/Modal";
 import PageHeader from "@/components/common/ui/PageHeader";
 
 import {
+  AnalysisPeriodForm,
   MealPricingForm,
   MessClosureForm,
   MessClosureList,
@@ -37,11 +39,14 @@ import type {
   UpdateMessClosureRequest,
 } from "../types";
 
+import { resolveSavedAnalysisPeriod } from "../utils";
+
 type SettingsModal =
   | "initial-pricing"
   | "scheduled-pricing"
   | "response-window"
   | "weekly-schedule"
+  | "analysis-period"
   | "closure"
   | null;
 
@@ -235,6 +240,9 @@ export default function SettingsPage() {
   const [activeModal, setActiveModal] =
     useState<SettingsModal>(null);
 
+  const [analysisPeriodSaving, setAnalysisPeriodSaving] =
+    useState(false);
+
   const [editingPricing, setEditingPricing] =
     useState<MealPricingResponse | null>(null);
 
@@ -270,9 +278,17 @@ export default function SettingsPage() {
       return;
     }
 
+    if (
+      activeModal === "analysis-period" &&
+      analysisPeriodSaving
+    ) {
+      return;
+    }
+
     setActiveModal(null);
     setEditingPricing(null);
     setEditingClosure(null);
+    setAnalysisPeriodSaving(false);
   }
 
   function handlePricingSaved() {
@@ -386,6 +402,7 @@ export default function SettingsPage() {
 
   async function handleSettingsSaved() {
     setActiveModal(null);
+    setAnalysisPeriodSaving(false);
     await refreshSettings();
   }
 
@@ -403,6 +420,11 @@ export default function SettingsPage() {
     closedSessions.length > 0
       ? closedSessions.join(" & ")
       : "None";
+
+  const savedAnalysisPeriodDays =
+    resolveSavedAnalysisPeriod(
+      settings?.analysisPeriodDays ?? null
+    );
 
   const sortedScheduledPricing = [...scheduledPricing].sort(
     (first, second) =>
@@ -549,6 +571,26 @@ export default function SettingsPage() {
               </Button>
             </div>
           )}
+        </SettingsCard>
+
+        <SettingsCard
+          icon={<Sparkles size={18} />}
+          title="AI Analysis Period"
+          description="Days of completed feedback used by the AI analysis."
+          disabled={loading || Boolean(settingsError)}
+          onEdit={() => setActiveModal("analysis-period")}
+        >
+          <div className="space-y-2">
+            <SummaryRow
+              label="Saved Period"
+              value={`${savedAnalysisPeriodDays} days`}
+            />
+
+            <SummaryRow
+              label="Applies To"
+              value="Scheduled and manual analysis"
+            />
+          </div>
         </SettingsCard>
       </div>
 
@@ -845,6 +887,21 @@ export default function SettingsPage() {
           <WeeklyScheduleForm
             settings={settings}
             onSuccess={handleSettingsSaved}
+          />
+        )}
+      </Modal>
+
+      <Modal
+        open={activeModal === "analysis-period"}
+        title="Edit AI Analysis Period"
+        size="lg"
+        onClose={closeModal}
+      >
+        {activeModal === "analysis-period" && (
+          <AnalysisPeriodForm
+            settings={settings}
+            onSuccess={handleSettingsSaved}
+            onSavingChange={setAnalysisPeriodSaving}
           />
         )}
       </Modal>
