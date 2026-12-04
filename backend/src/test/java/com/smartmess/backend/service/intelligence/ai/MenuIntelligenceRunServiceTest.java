@@ -83,7 +83,7 @@ class MenuIntelligenceRunServiceTest {
 
         stubRunAndContext();
 
-        when(eligibilityService.evaluate(any(), anyList()))
+        when(eligibilityService.evaluate(any()))
                 .thenReturn(List.of(
                         IntelligenceCategoryOutcome.ineligible(
                                 IntelligenceCategory.DISH,
@@ -128,7 +128,7 @@ class MenuIntelligenceRunServiceTest {
 
         stubRunAndContext();
 
-        when(eligibilityService.evaluate(any(), anyList()))
+        when(eligibilityService.evaluate(any()))
                 .thenReturn(List.of(
                         IntelligenceCategoryOutcome.ineligible(
                                 IntelligenceCategory.DISH,
@@ -151,7 +151,7 @@ class MenuIntelligenceRunServiceTest {
 
         stubRunAndContext();
 
-        when(eligibilityService.evaluate(any(), anyList()))
+        when(eligibilityService.evaluate(any()))
                 .thenReturn(List.of(
                         IntelligenceCategoryOutcome.eligible(
                                 IntelligenceCategory.DISH),
@@ -186,7 +186,7 @@ class MenuIntelligenceRunServiceTest {
 
         stubRunAndContext();
 
-        when(eligibilityService.evaluate(any(), anyList()))
+        when(eligibilityService.evaluate(any()))
                 .thenReturn(List.of(
                         IntelligenceCategoryOutcome.eligible(
                                 IntelligenceCategory.DISH)
@@ -217,11 +217,75 @@ class MenuIntelligenceRunServiceTest {
     }
 
     @Test
+    void shouldEvaluateTheCategoriesUsingTheBuiltContext() {
+
+        stubRunAndContext();
+
+        when(eligibilityService.evaluate(any()))
+                .thenReturn(List.of(
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.DISH,
+                                "NO_ELIGIBLE_DISHES")));
+
+        runService.analyzeMess(
+                messId,
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
+        );
+
+        /*
+         * The eligibility service receives the same context that
+         * carries the calculated combination evidence.
+         */
+        verify(eligibilityService).evaluate(context);
+    }
+
+    @Test
+    void shouldDelegateToAiWhenOnlyTheCombinationCategoryIsEligible() {
+
+        stubRunAndContext();
+
+        when(eligibilityService.evaluate(any()))
+                .thenReturn(List.of(
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.DISH,
+                                "NO_ELIGIBLE_DISHES"),
+                        IntelligenceCategoryOutcome.ineligible(
+                                IntelligenceCategory.OVERALL_MEAL,
+                                "INSUFFICIENT_OVERALL_COMMENTS"),
+                        IntelligenceCategoryOutcome.eligible(
+                                IntelligenceCategory.MENU_COMBINATION)
+                ));
+
+        when(analysisServiceProvider.getIfAvailable())
+                .thenReturn(analysisService);
+
+        when(analysisService.continueAnalysis(
+                anyLong(), anyLong(), any(), anyList()))
+                .thenReturn(true);
+
+        boolean result = runService.analyzeMess(
+                messId,
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
+        );
+
+        assertTrue(result);
+
+        verify(analysisService).continueAnalysis(
+                anyLong(), anyLong(), any(), anyList());
+    }
+
+    @Test
     void shouldStartTheRunExactlyOnce() {
 
         stubRunAndContext();
 
-        when(eligibilityService.evaluate(any(), anyList()))
+        when(eligibilityService.evaluate(any()))
                 .thenReturn(List.of(
                         IntelligenceCategoryOutcome.ineligible(
                                 IntelligenceCategory.DISH,

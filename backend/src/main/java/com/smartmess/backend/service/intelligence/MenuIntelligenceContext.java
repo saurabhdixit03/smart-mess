@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 
 import com.smartmess.backend.repository.projection.OverallMealFeedbackProjection;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationSummary;
 
 public record MenuIntelligenceContext(
         Long messId,
@@ -11,6 +12,7 @@ public record MenuIntelligenceContext(
         List<DishIntelligenceSummary> dishSummaries,
         List<ProcessedFeedbackComment> overallMealComments,
         List<OverallMealFeedbackProjection> overallMealFeedbackObservations,
+        List<MenuCombinationSummary> combinations,
         LocalDate currentPeriodStart,
         LocalDate currentPeriodEnd
 ) {

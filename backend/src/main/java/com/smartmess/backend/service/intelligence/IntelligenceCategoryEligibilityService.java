@@ -48,13 +48,10 @@ public class IntelligenceCategoryEligibilityService {
      * Evaluates the eligibility of every intelligence category.
      *
      * @param sourceContext the intelligence context for the run
-     * @param combinations  the menu combinations for the run, which may
-     *                      be empty
      * @return one outcome per intelligence category
      */
     public List<IntelligenceCategoryOutcome> evaluate(
-            MenuIntelligenceContext sourceContext,
-            List<MenuCombinationSummary> combinations) {
+            MenuIntelligenceContext sourceContext) {
 
         List<IntelligenceCategoryOutcome> outcomes =
                 new ArrayList<>();
@@ -68,7 +65,9 @@ public class IntelligenceCategoryEligibilityService {
         );
 
         outcomes.add(
-                evaluateMenuCombinationIntelligence(combinations)
+                evaluateMenuCombinationIntelligence(
+                        sourceContext.combinations()
+                )
         );
 
         return List.copyOf(outcomes);

@@ -22,6 +22,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.smartmess.backend.repository.MenuIntelligenceAnalysisRunRepository;
+import com.smartmess.backend.repository.MenuIntelligenceCombinationSuggestionRepository;
 import com.smartmess.backend.repository.MenuIntelligenceSuggestionRepository;
 import com.smartmess.backend.service.EmailService;
 
@@ -86,6 +87,10 @@ class MenuIntelligenceGeminiIT {
 
     @Autowired
     private MenuIntelligenceSuggestionRepository suggestionRepository;
+
+    @Autowired
+    private MenuIntelligenceCombinationSuggestionRepository
+            combinationSuggestionRepository;
 
     private boolean cleanupEligible;
 
@@ -164,11 +169,16 @@ class MenuIntelligenceGeminiIT {
 
         Integer persistedSuggestionCount = jdbcTemplate.queryForObject(
                 """
-                SELECT COUNT(*)
-                FROM menu_intelligence_suggestions
-                WHERE analysis_run_id = ?
+                SELECT
+                    (SELECT COUNT(*)
+                     FROM menu_intelligence_suggestions
+                     WHERE analysis_run_id = ?)
+                  + (SELECT COUNT(*)
+                     FROM menu_intelligence_combination_suggestions
+                     WHERE analysis_run_id = ?)
                 """,
                 Integer.class,
+                analysisRunId,
                 analysisRunId
         );
 
@@ -228,6 +238,9 @@ class MenuIntelligenceGeminiIT {
         cleanupTransaction.executeWithoutResult(status -> {
 
             suggestionRepository
+                    .deleteAllByAnalysisRun_AnalysisRunId(analysisRunId);
+
+            combinationSuggestionRepository
                     .deleteAllByAnalysisRun_AnalysisRunId(analysisRunId);
 
             analysisRunRepository.deleteById(analysisRunId);

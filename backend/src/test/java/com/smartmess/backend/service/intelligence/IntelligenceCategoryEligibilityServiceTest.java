@@ -15,7 +15,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.smartmess.backend.enums.IntelligenceCategory;
 import com.smartmess.backend.enums.IntelligenceCategoryStatus;
 import com.smartmess.backend.mapper.MenuFeedbackAiContextMapper;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationEligibility;
 import com.smartmess.backend.service.intelligence.combination.MenuCombinationEligibilityEvaluator;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationSummary;
 
 @ExtendWith(MockitoExtension.class)
 class IntelligenceCategoryEligibilityServiceTest {
@@ -50,11 +52,12 @@ class IntelligenceCategoryEligibilityServiceTest {
                         null,
                         List.of(),
                         List.of(),
+                        List.of(),
                         List.of()
                 ));
 
         List<IntelligenceCategoryOutcome> outcomes =
-                service.evaluate(sourceContext, List.of());
+                service.evaluate(sourceContext);
 
         assertEquals(3, outcomes.size());
 
@@ -82,11 +85,12 @@ class IntelligenceCategoryEligibilityServiceTest {
                                 org.mockito.Mockito.mock(
                                         DishFeedbackAiContext.class)),
                         List.of(),
+                        List.of(),
                         List.of()
                 ));
 
         List<IntelligenceCategoryOutcome> outcomes =
-                service.evaluate(sourceContext, List.of());
+                service.evaluate(sourceContext);
 
         assertTrue(
                 statusOf(outcomes, IntelligenceCategory.DISH)
@@ -103,11 +107,12 @@ class IntelligenceCategoryEligibilityServiceTest {
                         List.of(),
                         List.of(new ProcessedFeedbackComment(
                                 "The meal was light", 5)),
+                        List.of(),
                         List.of()
                 ));
 
         List<IntelligenceCategoryOutcome> outcomes =
-                service.evaluate(sourceContext, List.of());
+                service.evaluate(sourceContext);
 
         assertTrue(
                 statusOf(outcomes, IntelligenceCategory.OVERALL_MEAL)
@@ -123,11 +128,12 @@ class IntelligenceCategoryEligibilityServiceTest {
                         null,
                         List.of(),
                         List.of(),
+                        List.of(),
                         List.of()
                 ));
 
         List<IntelligenceCategoryOutcome> outcomes =
-                service.evaluate(sourceContext, List.of());
+                service.evaluate(sourceContext);
 
         IntelligenceCategoryOutcome combination =
                 outcomes.stream()
@@ -157,6 +163,7 @@ class IntelligenceCategoryEligibilityServiceTest {
                         null,
                         List.of(),
                         List.of(),
+                        List.of(),
                         List.of()
                 ));
 
@@ -165,9 +172,86 @@ class IntelligenceCategoryEligibilityServiceTest {
          * context mapper, so it can evaluate the categories even when
          * the AI provider is not configured.
          */
-        service.evaluate(sourceContext, List.of());
+        service.evaluate(sourceContext);
 
         assertTrue(true);
+    }
+
+    @Test
+    void shouldMarkCombinationEligibleWhenACombinationPasses() {
+
+        MenuCombinationSummary summary =
+                org.mockito.Mockito.mock(MenuCombinationSummary.class);
+
+        when(contextMapper.toAiContext(sourceContext))
+                .thenReturn(new MenuFeedbackAiContext(
+                        null,
+                        null,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of()
+                ));
+
+        when(combinationEvaluator.evaluate(summary))
+                .thenReturn(MenuCombinationEligibility.eligible(
+                        "LUNCH|12|34"));
+
+        when(sourceContext.combinations())
+                .thenReturn(List.of(summary));
+
+        List<IntelligenceCategoryOutcome> outcomes =
+                service.evaluate(sourceContext);
+
+        assertTrue(
+                statusOf(outcomes, IntelligenceCategory.MENU_COMBINATION)
+                        == IntelligenceCategoryStatus.ELIGIBLE);
+    }
+
+    @Test
+    void shouldMarkCombinationIneligibleWhenNoCombinationPassesTheEvaluator() {
+
+        MenuCombinationSummary summary =
+                org.mockito.Mockito.mock(MenuCombinationSummary.class);
+
+        when(contextMapper.toAiContext(sourceContext))
+                .thenReturn(new MenuFeedbackAiContext(
+                        null,
+                        null,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of()
+                ));
+
+        when(combinationEvaluator.evaluate(summary))
+                .thenReturn(MenuCombinationEligibility.insufficient(
+                        "LUNCH|12|34",
+                        "INSUFFICIENT_MENU_OCCURRENCES"));
+
+        when(sourceContext.combinations())
+                .thenReturn(List.of(summary));
+
+        List<IntelligenceCategoryOutcome> outcomes =
+                service.evaluate(sourceContext);
+
+        IntelligenceCategoryOutcome combination =
+                outcomes.stream()
+                        .filter(outcome ->
+                                outcome.category()
+                                        == IntelligenceCategory.MENU_COMBINATION)
+                        .findFirst()
+                        .orElseThrow();
+
+        assertTrue(
+                combination.status()
+                        == IntelligenceCategoryStatus.INELIGIBLE);
+
+        assertEquals(
+                IntelligenceCategoryEligibilityService
+                        .REASON_NO_ELIGIBLE_COMBINATIONS,
+                combination.skipReason()
+        );
     }
 
     private IntelligenceCategoryStatus statusOf(

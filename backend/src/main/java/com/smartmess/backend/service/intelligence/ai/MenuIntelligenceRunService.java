@@ -85,10 +85,7 @@ public class MenuIntelligenceRunService {
                     );
 
             List<IntelligenceCategoryOutcome> outcomes =
-                    eligibilityService.evaluate(
-                            context,
-                            List.of()
-                    );
+                    eligibilityService.evaluate(context);
 
             boolean hasEligibleCategory =
                     outcomes.stream()

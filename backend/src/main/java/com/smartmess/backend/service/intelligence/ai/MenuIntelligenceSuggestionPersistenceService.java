@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.smartmess.backend.entity.Dish;
 import com.smartmess.backend.entity.MenuIntelligenceAnalysisRun;
+import com.smartmess.backend.entity.MenuIntelligenceCombinationSuggestion;
 import com.smartmess.backend.entity.MenuIntelligenceSuggestion;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.enums.AnalysisRunStatus;
@@ -18,6 +19,7 @@ import com.smartmess.backend.enums.IntelligenceCategoryStatus;
 import com.smartmess.backend.service.intelligence.IntelligenceCategoryOutcome;
 import com.smartmess.backend.repository.DishRepository;
 import com.smartmess.backend.repository.MenuIntelligenceAnalysisRunRepository;
+import com.smartmess.backend.repository.MenuIntelligenceCombinationSuggestionRepository;
 import com.smartmess.backend.repository.MenuIntelligenceSuggestionRepository;
 import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.service.intelligence.ai.dto.OverallMealSuggestion;
@@ -29,17 +31,23 @@ public class MenuIntelligenceSuggestionPersistenceService {
     private final DishRepository dishRepository;
     private final MenuIntelligenceAnalysisRunRepository analysisRunRepository;
     private final MenuIntelligenceSuggestionRepository suggestionRepository;
+    private final MenuIntelligenceCombinationSuggestionRepository
+            combinationSuggestionRepository;
 
     public MenuIntelligenceSuggestionPersistenceService(
             MessRepository messRepository,
             DishRepository dishRepository,
             MenuIntelligenceAnalysisRunRepository analysisRunRepository,
-            MenuIntelligenceSuggestionRepository suggestionRepository) {
+            MenuIntelligenceSuggestionRepository suggestionRepository,
+            MenuIntelligenceCombinationSuggestionRepository
+                    combinationSuggestionRepository) {
 
         this.messRepository = messRepository;
         this.dishRepository = dishRepository;
         this.analysisRunRepository = analysisRunRepository;
         this.suggestionRepository = suggestionRepository;
+        this.combinationSuggestionRepository =
+                combinationSuggestionRepository;
     }
 
     /**
@@ -77,6 +85,14 @@ public class MenuIntelligenceSuggestionPersistenceService {
             // Reuse a failed or insufficient-data run.
             suggestionRepository.deleteAllByAnalysisRun_AnalysisRunId(
                     run.getAnalysisRunId());
+
+            /*
+             * The combination suggestions of the previous attempt must
+             * not survive into the new one.
+             */
+            combinationSuggestionRepository
+                    .deleteAllByAnalysisRun_AnalysisRunId(
+                            run.getAnalysisRunId());
 
             run.setStatus(AnalysisRunStatus.IN_PROGRESS);
             run.setStartedAt(LocalDateTime.now());
@@ -186,7 +202,33 @@ public class MenuIntelligenceSuggestionPersistenceService {
 
         suggestionRepository.saveAll(entities);
 
-        run.setSuggestionCount(entities.size());
+        /*
+         * The combination suggestions are saved in the same
+         * transaction, so a run is never left with a partial result.
+         */
+        List<MenuIntelligenceCombinationSuggestion> combinationEntities =
+                new ArrayList<>();
+
+        for (ValidatedMenuCombinationSuggestion combinationSuggestion
+                : suggestions.combinationSuggestions()) {
+
+            combinationEntities.add(
+                    createCombinationSuggestion(
+                            run,
+                            combinationSuggestion
+                    )
+            );
+        }
+
+        combinationSuggestionRepository.saveAll(combinationEntities);
+
+        /*
+         * The suggestion count reports every suggestion that this run
+         * produced across all three intelligence categories.
+         */
+        run.setSuggestionCount(
+                entities.size() + combinationEntities.size());
+
         run.setStatus(AnalysisRunStatus.SUCCESS);
         run.setCompletedAt(LocalDateTime.now());
 
@@ -340,6 +382,39 @@ public class MenuIntelligenceSuggestionPersistenceService {
         }
 
         return run;
+    }
+
+    /**
+     * Creates the persisted combination suggestion.
+     *
+     * The primary pair is stored in canonical sorted order, and the
+     * dish snapshot preserves the full composition and the original
+     * slot roles.
+     */
+    private MenuIntelligenceCombinationSuggestion
+            createCombinationSuggestion(
+            MenuIntelligenceAnalysisRun run,
+            ValidatedMenuCombinationSuggestion suggestion) {
+
+        MenuIntelligenceCombinationSuggestion entity =
+                new MenuIntelligenceCombinationSuggestion();
+
+        entity.setMess(run.getMess());
+        entity.setAnalysisRun(run);
+        entity.setCombinationSignature(suggestion.combinationKey());
+        entity.setMealSession(suggestion.mealSession());
+        entity.setSabjiOneDishId(suggestion.sabjiOneDishId());
+        entity.setSabjiOneDishName(suggestion.sabjiOneDishName());
+        entity.setSabjiTwoDishId(suggestion.sabjiTwoDishId());
+        entity.setSabjiTwoDishName(suggestion.sabjiTwoDishName());
+        entity.setDishSnapshot(suggestion.dishSnapshot());
+        entity.setObservation(suggestion.observation());
+        entity.setRecommendation(suggestion.recommendation());
+        entity.setPriority(suggestion.priority());
+        entity.setPeriodStart(run.getPeriodStart());
+        entity.setPeriodEnd(run.getPeriodEnd());
+
+        return entity;
     }
 
     private MenuIntelligenceSuggestion createSuggestion(

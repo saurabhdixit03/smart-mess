@@ -50,6 +50,7 @@ class MenuFeedbackAiProcessingServiceTest {
                 null,
                 List.of(),
                 List.of(),
+                List.of(),
                 List.of()
         );
 
@@ -67,6 +68,7 @@ class MenuFeedbackAiProcessingServiceTest {
                                 com.smartmess.backend.service.intelligence.DishFeedbackAiContext.class
                         )),
                         List.of(),
+                        List.of(),
                         List.of()
                 );
 
@@ -75,6 +77,7 @@ class MenuFeedbackAiProcessingServiceTest {
 
         ValidatedMenuFeedbackSuggestions expected =
                 new ValidatedMenuFeedbackSuggestions(
+                        List.of(),
                         List.of(),
                         List.of()
                 );
@@ -112,6 +115,7 @@ class MenuFeedbackAiProcessingServiceTest {
         assertEquals(
                 new ValidatedMenuFeedbackSuggestions(
                         List.of(),
+                        List.of(),
                         List.of()
                 ),
                 result
@@ -131,6 +135,7 @@ class MenuFeedbackAiProcessingServiceTest {
                                 "Food was too spicy.",
                                 5
                         )),
+                        List.of(),
                         List.of()
                 );
 
@@ -139,6 +144,7 @@ class MenuFeedbackAiProcessingServiceTest {
 
         ValidatedMenuFeedbackSuggestions expected =
                 new ValidatedMenuFeedbackSuggestions(
+                        List.of(),
                         List.of(),
                         List.of()
                 );
@@ -172,6 +178,118 @@ class MenuFeedbackAiProcessingServiceTest {
     }
 
     @Test
+    void shouldCallAiWhenOnlyCombinationsExist() {
+
+        MenuFeedbackAiContext contextWithCombinations =
+                new MenuFeedbackAiContext(
+                        null,
+                        null,
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of(mock(
+                                com.smartmess.backend.service.intelligence
+                                        .MenuCombinationAiContext.class))
+                );
+
+        MenuFeedbackAiResponse aiResponse =
+                mock(MenuFeedbackAiResponse.class);
+
+        ValidatedMenuFeedbackSuggestions expected =
+                new ValidatedMenuFeedbackSuggestions(
+                        List.of(),
+                        List.of(),
+                        List.of()
+                );
+
+        when(contextMapper.toAiContext(sourceContext))
+                .thenReturn(contextWithCombinations);
+
+        when(aiService.generateSuggestions(contextWithCombinations))
+                .thenReturn(aiResponse);
+
+        when(responseValidator.validate(
+                aiResponse,
+                sourceContext,
+                contextWithCombinations
+        )).thenReturn(expected);
+
+        ValidatedMenuFeedbackSuggestions result =
+                processingService.process(sourceContext);
+
+        assertEquals(expected, result);
+
+        verify(aiService).generateSuggestions(contextWithCombinations);
+    }
+
+    @Test
+    void shouldUseOneSharedRequestForAllEligibleCategories() {
+
+        /*
+         * All three categories are eligible at the same time. The
+         * model must still be called exactly once.
+         */
+        MenuFeedbackAiContext contextWithEverything =
+                new MenuFeedbackAiContext(
+                        null,
+                        null,
+                        List.of(mock(
+                                com.smartmess.backend.service.intelligence
+                                        .DishFeedbackAiContext.class)),
+                        List.of(new ProcessedFeedbackComment(
+                                "Food was too spicy.",
+                                5
+                        )),
+                        List.of(),
+                        List.of(mock(
+                                com.smartmess.backend.service.intelligence
+                                        .MenuCombinationAiContext.class))
+                );
+
+        MenuFeedbackAiResponse aiResponse =
+                mock(MenuFeedbackAiResponse.class);
+
+        when(contextMapper.toAiContext(sourceContext))
+                .thenReturn(contextWithEverything);
+
+        when(aiService.generateSuggestions(contextWithEverything))
+                .thenReturn(aiResponse);
+
+        when(responseValidator.validate(
+                aiResponse,
+                sourceContext,
+                contextWithEverything
+        )).thenReturn(new ValidatedMenuFeedbackSuggestions(
+                List.of(),
+                List.of(),
+                List.of()
+        ));
+
+        processingService.process(sourceContext);
+
+        verify(aiService, times(1))
+                .generateSuggestions(contextWithEverything);
+    }
+
+    @Test
+    void shouldSkipAiWhenNoCategoryIsEligible() {
+
+        ValidatedMenuFeedbackSuggestions result =
+                processingService.process(sourceContext);
+
+        assertEquals(
+                new ValidatedMenuFeedbackSuggestions(
+                        List.of(),
+                        List.of(),
+                        List.of()
+                ),
+                result
+        );
+
+        verifyNoInteractions(aiService, responseValidator);
+    }
+
+    @Test
     void shouldPropagateValidationFailure() {
         MenuFeedbackAiContext contextWithDishFeedback =
                 new MenuFeedbackAiContext(
@@ -180,6 +298,7 @@ class MenuFeedbackAiProcessingServiceTest {
                         List.of(mock(
                                 com.smartmess.backend.service.intelligence.DishFeedbackAiContext.class
                         )),
+                        List.of(),
                         List.of(),
                         List.of()
                 );
