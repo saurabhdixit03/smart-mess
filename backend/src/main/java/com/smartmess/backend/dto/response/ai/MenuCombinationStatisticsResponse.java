@@ -18,6 +18,13 @@ import com.smartmess.backend.service.intelligence.combination.PerformanceClassif
  * <p>The counts are distinct counts. Menu occurrences, feedback
  * submissions and customers are each counted from distinct
  * identifiers, never from observation rows.
+ *
+ * <p>The comments are supporting evidence. The ratings remain the
+ * primary evidence. An overall meal comment and a comment about one
+ * of the two primary Sabji dishes are reported separately, so the
+ * attribution of each comment is never lost. A comment about a
+ * supporting dish such as Dal or Rice is not attributed to the
+ * primary combination.
  */
 public record MenuCombinationStatisticsResponse(
 
@@ -58,6 +65,14 @@ public record MenuCombinationStatisticsResponse(
         PerformanceClassification performanceClassification,
 
         List<MenuCombinationSupportingVariationResponse>
-                supportingDishVariations
+                supportingDishVariations,
+
+        List<MenuCombinationCommentResponse> overallComments,
+
+        List<MenuCombinationCommentResponse> pairDishComments,
+
+        List<MenuCombinationMealOptionResponse> mealOptionBreakdown,
+
+        Double mealOptionAverageDifference
 ) {
 }

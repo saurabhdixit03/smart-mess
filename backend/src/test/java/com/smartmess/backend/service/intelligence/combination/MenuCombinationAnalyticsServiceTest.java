@@ -224,6 +224,59 @@ class MenuCombinationAnalyticsServiceTest {
                         org.mockito.ArgumentMatchers.any());
     }
 
+    @Test
+    void shouldCarryTheRatingDistributionIntoTheHistoryBuckets() {
+
+        when(dishFeedbackRatingRepository.getCombinationObservations(
+                MESS_ID, START, END))
+                .thenReturn(List.of(observation()));
+
+        MenuCombinationSummary summary = org.mockito.Mockito.mock(
+                MenuCombinationSummary.class);
+
+        when(summary.combinationKey()).thenReturn("LUNCH|12|34");
+        when(summary.mealSession()).thenReturn(MealSession.LUNCH);
+        when(summary.menuOccurrences()).thenReturn(2L);
+        when(summary.feedbackSubmissions()).thenReturn(5L);
+        when(summary.derivedRatingCount()).thenReturn(5L);
+        when(summary.derivedAverageRating()).thenReturn(3.6);
+        when(summary.oneStarCount()).thenReturn(0L);
+        when(summary.twoStarCount()).thenReturn(1L);
+        when(summary.threeStarCount()).thenReturn(1L);
+        when(summary.fourStarCount()).thenReturn(2L);
+        when(summary.fiveStarCount()).thenReturn(1L);
+
+        when(menuCombinationCalculator.calculate(
+                org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.anyList()))
+                .thenReturn(List.of(summary));
+
+        List<MonthlyCombinationSummary> result =
+                service.calculateHistory(MESS_ID, START, END);
+
+        assertEquals(1, result.size());
+
+        MonthlyCombinationSummary bucket = result.get(0);
+
+        assertEquals(0L, bucket.oneStarCount());
+        assertEquals(1L, bucket.twoStarCount());
+        assertEquals(1L, bucket.threeStarCount());
+        assertEquals(2L, bucket.fourStarCount());
+        assertEquals(1L, bucket.fiveStarCount());
+
+        /*
+         * The distribution buckets are exhaustive, so their total is
+         * the number of derived ratings.
+         */
+        assertEquals(
+                bucket.derivedRatingCount(),
+                bucket.oneStarCount()
+                        + bucket.twoStarCount()
+                        + bucket.threeStarCount()
+                        + bucket.fourStarCount()
+                        + bucket.fiveStarCount());
+    }
+
     private CombinationObservationProjection observation() {
         return observation(LocalDate.of(2026, 11, 5));
     }

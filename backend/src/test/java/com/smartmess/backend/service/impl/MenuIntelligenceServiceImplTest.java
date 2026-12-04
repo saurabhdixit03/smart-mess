@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartmess.backend.dto.response.DishIntelligenceResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationComparisonResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationHistoryResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationMealOptionResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationStatisticsResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationSuggestionResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceCategoryStatusResponse;
@@ -49,6 +50,7 @@ import com.smartmess.backend.service.intelligence.AnalysisPeriod;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import com.smartmess.backend.service.intelligence.IntelligenceCategoryExplanationResolver;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
+import com.smartmess.backend.service.intelligence.ProcessedFeedbackComment;
 import com.smartmess.backend.service.intelligence.combination.CombinationDishSnapshotParser;
 import com.smartmess.backend.service.intelligence.combination.MenuCombinationAnalyticsService;
 import com.smartmess.backend.service.intelligence.combination.MenuCombinationComparisonCalculator;
@@ -628,6 +630,181 @@ class MenuIntelligenceServiceImplTest {
     }
 
     @Test
+    void shouldExposeTheSupportingCommentsOfACombination() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.8)));
+
+        List<MenuCombinationStatisticsResponse> response =
+                service.getCombinationStatistics(null, 6);
+
+        MenuCombinationStatisticsResponse first = response.get(0);
+
+        /*
+         * The overall meal comments and the comments about the two
+         * primary Sabji dishes are reported separately, so the
+         * attribution of each comment is never lost.
+         */
+        assertEquals(1, first.overallComments().size());
+
+        assertEquals(
+                "The meal felt light today.",
+                first.overallComments().get(0).text());
+
+        assertEquals(
+                3L,
+                first.overallComments().get(0).occurrences());
+
+        assertEquals(1, first.pairDishComments().size());
+
+        assertEquals(
+                "Paneer was oily.",
+                first.pairDishComments().get(0).text());
+
+        assertEquals(
+                2L,
+                first.pairDishComments().get(0).occurrences());
+    }
+
+    @Test
+    void shouldExposeTheMealOptionBreakdownAsSupportingContext() {
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        combinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                9L,
+                                3.8)));
+
+        List<MenuCombinationStatisticsResponse> response =
+                service.getCombinationStatistics(null, 6);
+
+        MenuCombinationStatisticsResponse first = response.get(0);
+
+        assertEquals(2, first.mealOptionBreakdown().size());
+
+        Map<MealOption, Long> submissionsByOption =
+                first.mealOptionBreakdown()
+                        .stream()
+                        .collect(Collectors.toMap(
+                                MenuCombinationMealOptionResponse
+                                        ::mealOption,
+                                option -> option.feedbackSubmissions()));
+
+        assertEquals(4L, submissionsByOption.get(MealOption.FULL));
+        assertEquals(5L, submissionsByOption.get(MealOption.HALF));
+
+        /*
+         * The difference keeps its existing nullable semantics.
+         */
+        assertEquals(0.3, first.mealOptionAverageDifference());
+    }
+
+    @Test
+    void shouldExposeEmptyListsWhenACombinationHasNoSupportingContext() {
+
+        MenuCombinationSummary summary = org.mockito.Mockito.mock(
+                MenuCombinationSummary.class);
+
+        when(summary.combinationKey()).thenReturn("LUNCH|12|34");
+        when(summary.mealSession()).thenReturn(MealSession.LUNCH);
+        when(summary.derivedRatingCount()).thenReturn(0L);
+
+        /*
+         * A combination without evidenced MealOption context has no
+         * average difference.
+         */
+        when(summary.mealOptionBreakdown()).thenReturn(Map.of());
+        when(summary.mealOptionAverageDifference()).thenReturn(null);
+        when(summary.overallComments()).thenReturn(List.of());
+        when(summary.pairDishComments()).thenReturn(List.of());
+
+        when(analyticsService.calculateStatistics(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(summary));
+
+        List<MenuCombinationStatisticsResponse> response =
+                service.getCombinationStatistics(null, 6);
+
+        MenuCombinationStatisticsResponse first = response.get(0);
+
+        /*
+         * The supporting context is never null, so the client never
+         * has to guard against a missing list.
+         */
+        assertNotNull(first.overallComments());
+        assertTrue(first.overallComments().isEmpty());
+
+        assertNotNull(first.pairDishComments());
+        assertTrue(first.pairDishComments().isEmpty());
+
+        assertNotNull(first.mealOptionBreakdown());
+        assertTrue(first.mealOptionBreakdown().isEmpty());
+
+        assertNull(first.mealOptionAverageDifference());
+    }
+
+    @Test
+    void shouldExposeTheMonthlyRatingDistributionInTheHistory() {
+
+        when(analyticsService.calculateHistory(
+                messId,
+                LocalDate.of(2026, 7, 1),
+                LocalDate.of(2026, 12, 2)))
+                .thenReturn(List.of(
+                        new MonthlyCombinationSummary(
+                                "LUNCH|12|34",
+                                MealSession.LUNCH,
+                                YearMonth.of(2026, 11),
+                                3L,
+                                7L,
+                                7L,
+                                3.9,
+                                0L,
+                                1L,
+                                2L,
+                                3L,
+                                1L)));
+
+        List<MenuCombinationHistoryResponse> response =
+                service.getCombinationHistory(null, 6);
+
+        MenuCombinationHistoryResponse first = response.get(0);
+
+        assertEquals(0L, first.oneStarCount());
+        assertEquals(1L, first.twoStarCount());
+        assertEquals(2L, first.threeStarCount());
+        assertEquals(3L, first.fourStarCount());
+        assertEquals(1L, first.fiveStarCount());
+
+        /*
+         * The distribution buckets are exhaustive, so their total is
+         * the number of derived ratings.
+         */
+        assertEquals(
+                first.derivedRatingCount(),
+                first.oneStarCount()
+                        + first.twoStarCount()
+                        + first.threeStarCount()
+                        + first.fourStarCount()
+                        + first.fiveStarCount());
+    }
+
+    @Test
     void shouldResolveTheHistoricalWindowIndependentlyOfTheAnalysisPeriod() {
 
         when(analyticsService.calculateStatistics(
@@ -700,7 +877,12 @@ class MenuIntelligenceServiceImplTest {
                                 3L,
                                 7L,
                                 7L,
-                                3.9),
+                                3.9,
+                                0L,
+                                1L,
+                                2L,
+                                3L,
+                                1L),
                         new MonthlyCombinationSummary(
                                 "LUNCH|12|34",
                                 MealSession.LUNCH,
@@ -708,7 +890,12 @@ class MenuIntelligenceServiceImplTest {
                                 2L,
                                 4L,
                                 4L,
-                                3.5)));
+                                3.5,
+                                0L,
+                                1L,
+                                2L,
+                                3L,
+                                1L)));
 
         List<MenuCombinationHistoryResponse> response =
                 service.getCombinationHistory(null, 6);
@@ -736,7 +923,12 @@ class MenuIntelligenceServiceImplTest {
                                 3L,
                                 7L,
                                 7L,
-                                3.9)));
+                                3.9,
+                                0L,
+                                1L,
+                                2L,
+                                3L,
+                                1L)));
 
         List<MenuCombinationHistoryResponse> response =
                 service.getCombinationHistory(null, 6);
@@ -1029,11 +1221,19 @@ class MenuIntelligenceServiceImplTest {
                 derivedRatingCount < 2
                         ? null
                         : PerformanceClassification.CONSISTENTLY_POPULAR,
-                Map.of(MealOption.FULL, 9L),
-                null,
+                Map.of(
+                        MealOption.FULL, 4L,
+                        MealOption.HALF, 5L),
+                0.3,
                 List.of(),
-                List.of(),
-                List.of()
+                List.of(
+                        new ProcessedFeedbackComment(
+                                "The meal felt light today.",
+                                3L)),
+                List.of(
+                        new ProcessedFeedbackComment(
+                                "Paneer was oily.",
+                                2L))
         );
     }
 

@@ -14,6 +14,10 @@ import com.smartmess.backend.enums.MealSession;
  * <p>The derived average rating uses the same derived combination
  * rating as every other place: the mean of the two primary Sabji
  * ratings within a single feedback submission.
+ *
+ * <p>The rating distribution buckets are the derived combination
+ * ratings of that month. They are mutually exclusive and exhaustive,
+ * so their total is the number of derived ratings.
  */
 public record MenuCombinationHistoryResponse(
 
@@ -29,6 +33,16 @@ public record MenuCombinationHistoryResponse(
 
         long derivedRatingCount,
 
-        Double derivedAverageRating
+        Double derivedAverageRating,
+
+        long oneStarCount,
+
+        long twoStarCount,
+
+        long threeStarCount,
+
+        long fourStarCount,
+
+        long fiveStarCount
 ) {
 }

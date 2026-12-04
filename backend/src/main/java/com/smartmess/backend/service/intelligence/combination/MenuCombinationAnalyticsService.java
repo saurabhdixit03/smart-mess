@@ -138,7 +138,12 @@ public class MenuCombinationAnalyticsService {
                         summary.menuOccurrences(),
                         summary.feedbackSubmissions(),
                         summary.derivedRatingCount(),
-                        summary.derivedAverageRating()
+                        summary.derivedAverageRating(),
+                        summary.oneStarCount(),
+                        summary.twoStarCount(),
+                        summary.threeStarCount(),
+                        summary.fourStarCount(),
+                        summary.fiveStarCount()
                 ));
             }
         }

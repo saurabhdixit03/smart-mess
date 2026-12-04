@@ -12,8 +12,10 @@ import org.springframework.transaction.annotation.Transactional;
 import com.smartmess.backend.dto.response.DishFeedbackAnalyticsResponse;
 import com.smartmess.backend.dto.response.DishIntelligenceResponse;
 import com.smartmess.backend.dto.response.DishRatingAnalyticsResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationCommentResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationComparisonResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationHistoryResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationMealOptionResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationStatisticsResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationSuggestionResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationSupportingVariationResponse;
@@ -42,6 +44,7 @@ import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import com.smartmess.backend.service.intelligence.IntelligenceCategoryExplanationResolver;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContext;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
+import com.smartmess.backend.service.intelligence.ProcessedFeedbackComment;
 import com.smartmess.backend.service.intelligence.combination.CombinationDishSnapshotParser;
 import com.smartmess.backend.service.intelligence.combination.HistoricalAnalysisWindow;
 import com.smartmess.backend.service.intelligence.combination.MenuCombinationAnalyticsService;
@@ -473,6 +476,33 @@ public class MenuIntelligenceServiceImpl
                                         variation.menuOccurrences()))
                         .toList();
 
+        /*
+         * The overall meal comments and the comments about the two
+         * primary Sabji dishes are reported separately, so the
+         * attribution of each comment is never lost.
+         */
+        List<MenuCombinationCommentResponse> overallComments =
+                mapComments(summary.overallComments());
+
+        List<MenuCombinationCommentResponse> pairDishComments =
+                mapComments(summary.pairDishComments());
+
+        /*
+         * The MealOption is supporting context only. It never affects
+         * the identity or the eligibility of the combination.
+         */
+        List<MenuCombinationMealOptionResponse> mealOptionBreakdown =
+                summary.mealOptionBreakdown() == null
+                        ? List.of()
+                        : summary.mealOptionBreakdown()
+                                .entrySet()
+                                .stream()
+                                .map(entry ->
+                                        new MenuCombinationMealOptionResponse(
+                                                entry.getKey(),
+                                                entry.getValue()))
+                                .toList();
+
         return new MenuCombinationStatisticsResponse(
                 summary.combinationKey(),
                 summary.mealSession(),
@@ -492,8 +522,29 @@ public class MenuIntelligenceServiceImpl
                 summary.fiveStarCount(),
                 summary.consistencyScore(),
                 summary.performanceClassification(),
-                variations
+                variations,
+                overallComments,
+                pairDishComments,
+                mealOptionBreakdown,
+                summary.mealOptionAverageDifference()
         );
+    }
+
+    /**
+     * Maps the sanitized comments of a combination.
+     */
+    private List<MenuCombinationCommentResponse> mapComments(
+            List<ProcessedFeedbackComment> comments) {
+
+        if (comments == null || comments.isEmpty()) {
+            return List.of();
+        }
+
+        return comments.stream()
+                .map(comment -> new MenuCombinationCommentResponse(
+                        comment.text(),
+                        comment.occurrences()))
+                .toList();
     }
 
     @Override
@@ -521,7 +572,12 @@ public class MenuIntelligenceServiceImpl
                         summary.menuOccurrences(),
                         summary.feedbackSubmissions(),
                         summary.derivedRatingCount(),
-                        summary.derivedAverageRating()))
+                        summary.derivedAverageRating(),
+                        summary.oneStarCount(),
+                        summary.twoStarCount(),
+                        summary.threeStarCount(),
+                        summary.fourStarCount(),
+                        summary.fiveStarCount()))
                 .toList();
     }
 

@@ -22,14 +22,17 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.smartmess.backend.config.SecurityConfig;
+import com.smartmess.backend.dto.response.ai.MenuCombinationCommentResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationComparisonResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationHistoryResponse;
+import com.smartmess.backend.dto.response.ai.MenuCombinationMealOptionResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationStatisticsResponse;
 import com.smartmess.backend.dto.response.ai.MenuCombinationSuggestionResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceCategoryStatusResponse;
 import com.smartmess.backend.enums.AnalysisRunStatus;
 import com.smartmess.backend.enums.IntelligenceCategory;
 import com.smartmess.backend.enums.IntelligenceCategoryStatus;
+import com.smartmess.backend.enums.MealOption;
 import com.smartmess.backend.enums.MealSession;
 import com.smartmess.backend.enums.SuggestionPriority;
 import com.smartmess.backend.security.JwtAuthenticationFilter;
@@ -162,7 +165,11 @@ class MenuIntelligenceCombinationControllerTest {
                         3L,
                         0.82,
                         PerformanceClassification.CONSISTENTLY_POPULAR,
-                        List.of()
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        List.of(),
+                        null
                 );
 
         when(menuIntelligenceService.getCombinationStatistics(
@@ -199,7 +206,12 @@ class MenuIntelligenceCombinationControllerTest {
                         3L,
                         7L,
                         7L,
-                        3.9
+                        3.9,
+                        0L,
+                        1L,
+                        2L,
+                        3L,
+                        1L
                 );
 
         when(menuIntelligenceService.getCombinationHistory(null, 6))
@@ -299,6 +311,111 @@ class MenuIntelligenceCombinationControllerTest {
                         .value("NO_ELIGIBLE_COMBINATIONS"));
 
         verify(menuIntelligenceService).getCategoryStatuses();
+    }
+
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void shouldReturnTheSupportingContextOfTheStatistics() throws Exception {
+
+        MenuCombinationStatisticsResponse statistics =
+                new MenuCombinationStatisticsResponse(
+                        "LUNCH|12|34",
+                        MealSession.LUNCH,
+                        12L,
+                        "Aloo Gobi",
+                        34L,
+                        "Paneer Masala",
+                        4L,
+                        9L,
+                        6L,
+                        9L,
+                        3.8,
+                        0L,
+                        1L,
+                        2L,
+                        3L,
+                        3L,
+                        0.82,
+                        PerformanceClassification.CONSISTENTLY_POPULAR,
+                        List.of(),
+                        List.of(new MenuCombinationCommentResponse(
+                                "The meal felt light today.",
+                                3L)),
+                        List.of(new MenuCombinationCommentResponse(
+                                "Paneer was oily.",
+                                2L)),
+                        List.of(
+                                new MenuCombinationMealOptionResponse(
+                                        MealOption.FULL, 4L),
+                                new MenuCombinationMealOptionResponse(
+                                        MealOption.HALF, 5L)),
+                        0.3
+                );
+
+        when(menuIntelligenceService.getCombinationStatistics(
+                null, 6))
+                .thenReturn(List.of(statistics));
+
+        mockMvc.perform(get("/api/menu-intelligence/combinations/statistics")
+                        .param("months", "6")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].overallComments.length()")
+                        .value(1))
+                .andExpect(jsonPath("$[0].overallComments[0].text")
+                        .value("The meal felt light today."))
+                .andExpect(jsonPath("$[0].overallComments[0].occurrences")
+                        .value(3))
+                .andExpect(jsonPath("$[0].pairDishComments.length()")
+                        .value(1))
+                .andExpect(jsonPath("$[0].pairDishComments[0].text")
+                        .value("Paneer was oily."))
+                .andExpect(jsonPath("$[0].mealOptionBreakdown.length()")
+                        .value(2))
+                .andExpect(jsonPath(
+                        "$[0].mealOptionBreakdown[0].mealOption")
+                        .value("FULL"))
+                .andExpect(jsonPath(
+                        "$[0].mealOptionBreakdown[0].feedbackSubmissions")
+                        .value(4))
+                .andExpect(jsonPath("$[0].mealOptionAverageDifference")
+                        .value(0.3));
+    }
+
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void shouldReturnTheRatingDistributionInTheHistory() throws Exception {
+
+        MenuCombinationHistoryResponse history =
+                new MenuCombinationHistoryResponse(
+                        "LUNCH|12|34",
+                        MealSession.LUNCH,
+                        "2026-11",
+                        3L,
+                        7L,
+                        7L,
+                        3.9,
+                        0L,
+                        1L,
+                        2L,
+                        3L,
+                        1L
+                );
+
+        when(menuIntelligenceService.getCombinationHistory(null, 6))
+                .thenReturn(List.of(history));
+
+        mockMvc.perform(get("/api/menu-intelligence/combinations/history")
+                        .param("months", "6")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].oneStarCount").value(0))
+                .andExpect(jsonPath("$[0].twoStarCount").value(1))
+                .andExpect(jsonPath("$[0].threeStarCount").value(2))
+                .andExpect(jsonPath("$[0].fourStarCount").value(3))
+                .andExpect(jsonPath("$[0].fiveStarCount").value(1));
     }
 
     @Test
