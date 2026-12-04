@@ -93,4 +93,24 @@ describe("menuIntelligenceApi", () => {
       "/menu-intelligence/analyze?periodDays=15"
     );
   });
+
+  it("forwards every supported override period", () => {
+    for (const period of [7, 15, 30]) {
+      post.mockClear();
+
+      menuIntelligenceApi.analyzeMenuIntelligence(period);
+
+      expect(post).toHaveBeenCalledWith(
+        `/menu-intelligence/analyze?periodDays=${period}`
+      );
+    }
+  });
+
+  it("sends no period so the backend uses the saved preference", () => {
+    menuIntelligenceApi.analyzeMenuIntelligence(undefined);
+
+    expect(post).toHaveBeenCalledWith(
+      "/menu-intelligence/analyze"
+    );
+  });
 });

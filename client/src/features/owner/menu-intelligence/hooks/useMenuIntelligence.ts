@@ -120,30 +120,42 @@ export function useMenuIntelligence() {
     return loadMenuIntelligence();
   }, [loadMenuIntelligence]);
 
-  const analyze = useCallback(async (): Promise<void> => {
-    setAnalyzing(true);
-    setState((previous) => ({
-      ...previous,
-      error: null,
-    }));
-
-    try {
-      await menuIntelligenceApi.analyzeMenuIntelligence();
-      await refresh();
-    } catch (error: unknown) {
+  /**
+   * Runs a menu intelligence analysis.
+   *
+   * The period days are a one-time override. They are never
+   * persisted as the saved owner preference. Calling this without a
+   * period uses the saved preference.
+   */
+  const analyze = useCallback(
+    async (periodDays?: number): Promise<void> => {
+      setAnalyzing(true);
       setState((previous) => ({
         ...previous,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to generate AI menu intelligence. Please try again.",
+        error: null,
       }));
 
-      throw error;
-    } finally {
-      setAnalyzing(false);
-    }
-  }, [refresh]);
+      try {
+        await menuIntelligenceApi.analyzeMenuIntelligence(
+          periodDays
+        );
+        await refresh();
+      } catch (error: unknown) {
+        setState((previous) => ({
+          ...previous,
+          error:
+            error instanceof Error
+              ? error.message
+              : "Unable to generate AI menu intelligence. Please try again.",
+        }));
+
+        throw error;
+      } finally {
+        setAnalyzing(false);
+      }
+    },
+    [refresh]
+  );
 
   useEffect(() => {
     void loadMenuIntelligence();

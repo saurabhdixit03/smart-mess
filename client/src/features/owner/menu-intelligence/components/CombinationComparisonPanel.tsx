@@ -218,7 +218,8 @@ export default function CombinationComparisonPanel({
       <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
         The current period covers {periodLabel}, and the previous
         period covers the equally long window immediately before it.
-        The two windows never overlap.
+        The two windows never overlap. This comparison always uses the
+        saved analysis period, not a one-time override.
       </p>
     </div>
   );

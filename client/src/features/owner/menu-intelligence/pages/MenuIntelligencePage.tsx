@@ -12,6 +12,7 @@ import {
   PageHeader,
 } from "@/components/common/ui";
 
+import AnalysisPeriodOverride from "../components/AnalysisPeriodOverride";
 import CategoryStatusBanner from "../components/CategoryStatusBanner";
 import CombinationComparisonPanel from "../components/CombinationComparisonPanel";
 import CombinationFilters from "../components/CombinationFilters";
@@ -23,7 +24,12 @@ import DishIntelligenceCharts from "../components/DishIntelligenceCharts";
 import OverallMenuSuggestions from "../components/OverallMenuSuggestions";
 import { useCombinationIntelligence } from "../hooks/useCombinationIntelligence";
 import { useMenuIntelligence } from "../hooks/useMenuIntelligence";
-import { DEFAULT_HISTORY_MONTHS } from "../utils";
+import {
+  DEFAULT_HISTORY_MONTHS,
+  hasAnalysisPeriodOverride,
+  resolveEffectiveAnalysisPeriod,
+  resolveManualAnalysisPeriodRequest,
+} from "../utils";
 
 import type {
   HistoryMonths,
@@ -43,6 +49,13 @@ export default function MenuIntelligencePage() {
 
   const [months, setMonths] =
     useState<HistoryMonths>(DEFAULT_HISTORY_MONTHS);
+
+  /*
+   * The one-time analysis period override. It is never saved as the
+   * owner preference, so the saved preference is unchanged by it.
+   */
+  const [overridePeriodDays, setOverridePeriodDays] =
+    useState<number | null>(null);
 
   const {
     dishes,
@@ -89,9 +102,29 @@ export default function MenuIntelligencePage() {
 
   const hasSuggestedDishes = suggestedDishes.length > 0;
 
+  /*
+   * The analysis period that a manual run actually used. An active
+   * override wins over the saved preference.
+   */
+  const effectiveAnalysisPeriodDays =
+    resolveEffectiveAnalysisPeriod(
+      savedAnalysisPeriodDays,
+      overridePeriodDays
+    );
+
+  const overrideActive = hasAnalysisPeriodOverride(
+    overridePeriodDays
+  );
+
   const handleAnalyze = async () => {
     try {
-      await analyze();
+      /*
+       * Without an override the saved preference is used, so no
+       * period is sent and the backend resolves it.
+       */
+      await analyze(
+        resolveManualAnalysisPeriodRequest(overridePeriodDays)
+      );
 
       /*
        * A new analysis can change the combination suggestions, the
@@ -120,43 +153,52 @@ export default function MenuIntelligencePage() {
         title="Menu Intelligence"
         description="Explore customer ratings, dish performance, and AI-powered recommendations."
         action={
-          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
-            <Button
-              type="button"
-              variant="primary"
-              className="shrink-0"
+          <div className="flex w-full flex-wrap items-end justify-end gap-3 sm:w-auto">
+            <AnalysisPeriodOverride
+              savedAnalysisPeriodDays={savedAnalysisPeriodDays}
+              overridePeriodDays={overridePeriodDays}
+              onOverrideChange={setOverridePeriodDays}
               disabled={analyzing || loading}
-              onClick={() => void handleAnalyze()}
-            >
-              <Sparkles size={16} aria-hidden="true" />
-              {analyzing ? "Analyzing..." : "Generate AI Insights"}
-            </Button>
+            />
 
-            {hasSuggestedDishes && (
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
               <Button
                 type="button"
-                variant="outline"
+                variant="primary"
                 className="shrink-0"
-                title={
-                  view === "cards"
-                    ? "Switch to chart view"
-                    : "Switch to card view"
-                }
-                onClick={() =>
-                  setView((previous) =>
-                    previous === "cards" ? "charts" : "cards"
-                  )
-                }
+                disabled={analyzing || loading}
+                onClick={() => void handleAnalyze()}
               >
-                {view === "cards" ? (
-                  <ChartPie size={16} aria-hidden="true" />
-                ) : (
-                  <LayoutGrid size={16} aria-hidden="true" />
-                )}
-
-                {view === "cards" ? "Chart View" : "Card View"}
+                <Sparkles size={16} aria-hidden="true" />
+                {analyzing ? "Analyzing..." : "Generate AI Insights"}
               </Button>
-            )}
+
+              {hasSuggestedDishes && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0"
+                  title={
+                    view === "cards"
+                      ? "Switch to chart view"
+                      : "Switch to card view"
+                  }
+                  onClick={() =>
+                    setView((previous) =>
+                      previous === "cards" ? "charts" : "cards"
+                    )
+                  }
+                >
+                  {view === "cards" ? (
+                    <ChartPie size={16} aria-hidden="true" />
+                  ) : (
+                    <LayoutGrid size={16} aria-hidden="true" />
+                  )}
+
+                  {view === "cards" ? "Chart View" : "Card View"}
+                </Button>
+              )}
+            </div>
           </div>
         }
       />
@@ -209,20 +251,30 @@ export default function MenuIntelligencePage() {
           <section className="flex flex-col gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="min-w-0">
               <p className="text-sm font-semibold text-[var(--color-text)]">
-                Saved AI analysis period
+                AI analysis period
               </p>
 
               <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                {savedAnalysisPeriodDays !== null
-                  ? `The scheduled and manual analysis use the last ${savedAnalysisPeriodDays} completed days of feedback.`
-                  : "The saved analysis period could not be loaded. The analysis uses the default of 7 days."}
+                {overrideActive
+                  ? `The next manual analysis uses the last ${effectiveAnalysisPeriodDays} completed days of feedback. This is a one-time override, so the saved preference is unchanged.`
+                  : savedAnalysisPeriodDays !== null
+                    ? `The scheduled and manual analysis use the last ${savedAnalysisPeriodDays} completed days of feedback.`
+                    : "The saved analysis period could not be loaded. The analysis uses the default of 7 days."}
               </p>
             </div>
 
-            <span className="shrink-0 rounded-full border border-[var(--color-border)] bg-[var(--color-surface-hover)] px-2.5 py-1 text-xs font-medium text-[var(--color-text-secondary)]">
-              {savedAnalysisPeriodDays !== null
-                ? `${savedAnalysisPeriodDays} days`
-                : "7 days (default)"}
+            <span
+              className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${
+                overrideActive
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-[var(--color-border)] bg-[var(--color-surface-hover)] text-[var(--color-text-secondary)]"
+              }`}
+            >
+              {overrideActive
+                ? `${effectiveAnalysisPeriodDays} days (one-time)`
+                : savedAnalysisPeriodDays !== null
+                  ? `${savedAnalysisPeriodDays} days`
+                  : "7 days (default)"}
             </span>
           </section>
 
