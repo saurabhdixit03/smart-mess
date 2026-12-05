@@ -2,7 +2,7 @@
 ## Development Requirements & Phase-by-Phase Implementation Plan
 
 **Version:** 1.2  
-**Status:** Approved requirements — ready for phased development  
+**Status:** Phases 0–6 completed on `feature/menu-combination-intelligence`. Phase 7 (final review, documentation and release) in progress.  
 **Project:** Smart Mess – Smart Meal Planning & Mess Operations Platform
 
 ---
@@ -746,6 +746,8 @@ The full audit report should remain available as a technical reference during de
 
 ## Phase 1 — Backend Foundation and Combination Calculations
 
+**Status: Completed — commit `75e4e43`.**
+
 Implement the deterministic foundation first.
 
 Scope:
@@ -771,6 +773,8 @@ Do not integrate Gemini or build the complete frontend in this phase.
 
 ## Phase 2 — Dynamic Analysis Period and Run Lifecycle
 
+**Status: Completed — commit `9b18701`.**
+
 Implement:
 
 - Saved `analysisPeriodDays` setting.
@@ -792,6 +796,8 @@ All three intelligence categories must share the same period in each run.
 **Completion requirement:** Period and run lifecycle tests pass without breaking existing scheduled or manual analysis.
 
 ## Phase 3 — Gemini Context, Response and Persistence Integration
+
+**Status: Completed — commit `83468a4`. The configured model ID `gemini-3.1-flash-lite` was verified against the official Google AI documentation; no live API call was made, so the live Gemini path is not claimed as verified.**
 
 Before live integration, verify the configured Gemini model.
 
@@ -816,6 +822,8 @@ Do not introduce additional Gemini requests.
 
 ## Phase 4 — Backend API and Historical Analytics
 
+**Status: Completed — commits `cd9b69c` and `53ee1d6`.**
+
 Implement:
 
 - API support for combination suggestions.
@@ -834,6 +842,8 @@ Historical statistics must remain independent of the selected AI analysis period
 **Completion requirement:** API responses expose real, correctly attributed analytical data.
 
 ## Phase 5 — Frontend Dashboard and Owner Settings
+
+**Status: Completed — commits `c0eeeb6` (5a, frontend API foundation), `8d5ed34` (5b, analysis period settings), `2675d1a` (5c, dashboard integration) and `0d7f469` (5d, one-time manual override).**
 
 Implement:
 
@@ -855,6 +865,8 @@ Do not perform an unrelated UI redesign.
 **Completion requirement:** All three categories work together in the owner interface and display accurate backend data.
 
 ## Phase 6 — Integration Testing and Regression Verification
+
+**Status: Completed — verified by the read-only Phase 6 audit against the implementation and existing test evidence. No separate code commit; Phase 6 produced no implementation changes. The live Gemini path was not exercised, and two pre-existing baseline test failures remain that are unrelated to this feature.**
 
 Perform complete verification.
 
@@ -888,6 +900,8 @@ Test schema changes using a safe local/test database.
 **Completion requirement:** All required tests pass, existing functionality remains intact, and no unresolved critical defects remain.
 
 ## Phase 7 — Final Review, Documentation and Release
+
+**Status: In progress — Step 1 (documentation and release readiness) completed. The pull request, the final verification against the merge candidate and the merge into `main` have not been performed yet.**
 
 - Review the complete implementation diff.
 - Verify all implementation phases are committed.
