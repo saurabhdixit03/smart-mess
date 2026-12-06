@@ -1,8 +1,11 @@
 package com.smartmess.backend.controller;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -432,5 +435,68 @@ class MenuIntelligenceCombinationControllerTest {
 
         mockMvc.perform(get("/api/menu-intelligence/categories"))
                 .andExpect(status().isForbidden());
+    }
+
+    /**
+     * An absent period means the saved owner preference is used, so
+     * the request must reach the trigger service unchanged. The
+     * preference itself is resolved by the analysis period resolver.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void shouldTriggerAnalysisWithoutPeriodWhenNoPeriodIsGiven()
+            throws Exception {
+
+        when(menuIntelligenceTriggerService.triggerAnalysis(null))
+                .thenReturn(true);
+
+        mockMvc.perform(post("/api/menu-intelligence/analyze")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        verify(menuIntelligenceTriggerService)
+                .triggerAnalysis(null);
+    }
+
+    /**
+     * A one-time override is forwarded to the trigger service as it
+     * was requested.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void shouldForwardOneTimePeriodOverrideToTriggerService()
+            throws Exception {
+
+        when(menuIntelligenceTriggerService.triggerAnalysis(30))
+                .thenReturn(true);
+
+        mockMvc.perform(post("/api/menu-intelligence/analyze")
+                        .param("periodDays", "30")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        verify(menuIntelligenceTriggerService)
+                .triggerAnalysis(30);
+    }
+
+    /**
+     * An unsupported period is rejected explicitly and never falls
+     * back to the saved preference.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void shouldRejectUnsupportedPeriodWithoutTriggeringAnalysis()
+            throws Exception {
+
+        mockMvc.perform(post("/api/menu-intelligence/analyze")
+                        .param("periodDays", "14")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message")
+                        .value("Analysis period must be one of "
+                                + "[7, 15, 30] days."));
+
+        verify(menuIntelligenceTriggerService, never())
+                .triggerAnalysis(any());
     }
 }

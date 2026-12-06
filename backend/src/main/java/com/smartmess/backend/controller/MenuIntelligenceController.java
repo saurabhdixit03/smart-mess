@@ -147,11 +147,15 @@ public class MenuIntelligenceController {
 
             /*
              * An unsupported period is rejected explicitly. It never
-             * falls back to the saved preference.
+             * falls back to the saved preference. An absent period is
+             * not rejected, because it means the saved preference is
+             * used, which the resolver applies.
              */
-            AnalysisPeriodResolver.validatePeriodDays(
-                    periodDays
-            );
+            if (periodDays != null) {
+                AnalysisPeriodResolver.validatePeriodDays(
+                        periodDays
+                );
+            }
 
             boolean successful = triggerService.triggerAnalysis(
                     periodDays

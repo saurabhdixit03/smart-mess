@@ -30,6 +30,7 @@ import com.smartmess.backend.enums.SuggestionPriority;
 import com.smartmess.backend.security.JwtAuthenticationFilter;
 import com.smartmess.backend.security.SecurityExceptionHandler;
 import com.smartmess.backend.service.MenuIntelligenceService;
+import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceTriggerService;
 
 @WebMvcTest(MenuIntelligenceController.class)
 @Import(SecurityConfig.class)
@@ -41,6 +42,14 @@ class MenuIntelligenceControllerTest {
 
     @MockBean
     private MenuIntelligenceService menuIntelligenceService;
+
+    /*
+     * The controller depends on the trigger service for the analysis
+     * endpoint, so it is mocked here as well. Without it the context
+     * cannot be created and every test in this class fails.
+     */
+    @MockBean
+    private MenuIntelligenceTriggerService menuIntelligenceTriggerService;
 
     @MockBean
     private JwtAuthenticationFilter jwtAuthenticationFilter;
