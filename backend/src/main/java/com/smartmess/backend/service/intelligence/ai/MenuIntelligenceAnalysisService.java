@@ -3,14 +3,15 @@ package com.smartmess.backend.service.intelligence.ai;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import com.smartmess.backend.service.intelligence.IntelligenceCategoryOutcome;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContext;
-import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
 import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceSuggestionPersistenceService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @Service
 @Slf4j
@@ -21,7 +22,7 @@ import java.time.LocalDate;
 )
 public class MenuIntelligenceAnalysisService {
 
-    private final MenuIntelligenceContextBuilder contextBuilder;
+    private final MenuIntelligenceRunService runService;
     private final MenuFeedbackAiProcessingService aiProcessingService;
     private final MenuIntelligenceSuggestionPersistenceService persistenceService;
 
@@ -32,33 +33,38 @@ public class MenuIntelligenceAnalysisService {
             LocalDate previousPeriodStart,
             LocalDate previousPeriodEnd
     ) {
-        Long analysisRunId = null;
+        return runService.analyzeMess(
+                messId,
+                currentPeriodStart,
+                currentPeriodEnd,
+                previousPeriodStart,
+                previousPeriodEnd
+        );
+    }
 
+    /**
+     * Continues an analysis run that has already been started.
+     *
+     * The run is created and locked by the run service. This service
+     * only generates the AI suggestions and completes the existing
+     * run, so the same run is never started or locked twice.
+     */
+    public boolean continueAnalysis(
+            Long messId,
+            Long analysisRunId,
+            MenuIntelligenceContext context,
+            List<IntelligenceCategoryOutcome> outcomes
+    ) {
         try {
-            // 1. Start and persist the analysis run.
-            analysisRunId = persistenceService.startAnalysisRun(
-                    messId,
-                    currentPeriodStart,
-                    currentPeriodEnd
-            );
-
-            // 2. Build historical intelligence with weekly comparison.
-            MenuIntelligenceContext context = contextBuilder.buildWithComparison(
-                    messId,
-                    currentPeriodStart,
-                    currentPeriodEnd,
-                    previousPeriodStart,
-                    previousPeriodEnd
-            );
-
-            // 3. Generate and validate AI suggestions.
+            // 1. Generate and validate AI suggestions.
             var suggestions = aiProcessingService.process(context);
 
-            // 4. Persist suggestions and mark the run successful.
+            // 2. Persist suggestions and mark the run successful.
             persistenceService.completeAnalysisRun(
                     messId,
                     analysisRunId,
-                    suggestions
+                    suggestions,
+                    outcomes
             );
 
             log.info(
@@ -71,21 +77,19 @@ public class MenuIntelligenceAnalysisService {
 
         } catch (RuntimeException exception) {
 
-            // 5. Mark the run failed if it was successfully started.
-            if (analysisRunId != null) {
-                try {
-                    persistenceService.markAnalysisRunFailed(
-                            messId,
-                            analysisRunId
-                    );
-                } catch (RuntimeException failureException) {
-                    log.error(
-                            "Could not mark analysis run as failed. messId={}, analysisRunId={}, failureType={}",
-                            messId,
-                            analysisRunId,
-                            failureException.getClass().getSimpleName()
-                    );
-                }
+            // 3. Mark the run failed.
+            try {
+                persistenceService.markAnalysisRunFailed(
+                        messId,
+                        analysisRunId
+                );
+            } catch (RuntimeException failureException) {
+                log.error(
+                        "Could not mark analysis run as failed. messId={}, analysisRunId={}, failureType={}",
+                        messId,
+                        analysisRunId,
+                        failureException.getClass().getSimpleName()
+                );
             }
 
             log.error(

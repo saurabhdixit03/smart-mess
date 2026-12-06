@@ -1,5 +1,6 @@
 import {
   BrowserRouter,
+  Navigate,
   Routes,
   Route,
 } from "react-router-dom";
@@ -17,7 +18,10 @@ import { MealRecordPage } from "@/features/owner/meal-records/pages";
 import { BillingPage } from "@/features/owner/billing/pages";
 import { SettingsPage } from "@/features/owner/settings/pages";
 import { InsightsPage } from "@/features/owner/insights/pages";
-import { MenuIntelligencePage } from "@/features/owner/menu-intelligence/pages";
+import {
+  MenuInsightsAiPage,
+  MenuInsightsStatisticsPage,
+} from "@/features/owner/menu-intelligence/pages";
 
 import {
   OwnerLoginPage,
@@ -152,8 +156,28 @@ export default function AppRouter() {
             />
 
             <Route
+              path="menu-insights"
+              element={<MenuInsightsStatisticsPage />}
+            />
+
+            <Route
+              path="menu-insights/ai"
+              element={<MenuInsightsAiPage />}
+            />
+
+            {/*
+              The former menu intelligence route is kept as a
+              redirect, so an existing link still reaches the new
+              menu insights page.
+              */}
+            <Route
               path="menu-intelligence"
-              element={<MenuIntelligencePage />}
+              element={
+                <Navigate
+                  to="/owner/menu-insights"
+                  replace
+                />
+              }
             />
           </Route>
         </Route>

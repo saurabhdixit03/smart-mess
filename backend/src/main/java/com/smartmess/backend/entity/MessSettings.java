@@ -51,6 +51,16 @@ public class MessSettings extends BaseEntity {
     @Column(nullable = false)
     private boolean weeklyDinnerClosed = false;
 
+    /*
+     * The owner controlled menu intelligence analysis period.
+     *
+     * The column is nullable so that it can be added to an existing
+     * table without a destructive constraint change. A null value is
+     * read as the default period.
+     */
+    @Column(name = "analysis_period_days")
+    private Integer analysisPeriodDays;
+
     public Long getSettingsId() {
         return settingsId;
     }
@@ -115,5 +125,15 @@ public class MessSettings extends BaseEntity {
             boolean weeklyDinnerClosed) {
 
         this.weeklyDinnerClosed = weeklyDinnerClosed;
+    }
+
+    public Integer getAnalysisPeriodDays() {
+        return analysisPeriodDays;
+    }
+
+    public void setAnalysisPeriodDays(
+            Integer analysisPeriodDays) {
+
+        this.analysisPeriodDays = analysisPeriodDays;
     }
 }

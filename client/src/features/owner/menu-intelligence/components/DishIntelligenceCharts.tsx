@@ -78,7 +78,7 @@ export default function DishIntelligenceCharts({
           </h3>
 
           <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-            Rating analytics and feedback distribution
+            Recorded rating analytics and feedback distribution
           </p>
         </div>
 

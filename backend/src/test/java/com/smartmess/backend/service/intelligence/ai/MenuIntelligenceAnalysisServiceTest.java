@@ -1,26 +1,28 @@
 package com.smartmess.backend.service.intelligence.ai;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
+import java.util.List;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.smartmess.backend.service.intelligence.IntelligenceCategoryOutcome;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContext;
-import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
 
 @ExtendWith(MockitoExtension.class)
 class MenuIntelligenceAnalysisServiceTest {
 
     @Mock
-    private MenuIntelligenceContextBuilder contextBuilder;
+    private MenuIntelligenceRunService runService;
 
     @Mock
     private MenuFeedbackAiProcessingService aiProcessingService;
@@ -40,6 +42,7 @@ class MenuIntelligenceAnalysisServiceTest {
 
     private MenuIntelligenceContext context;
     private ValidatedMenuFeedbackSuggestions suggestions;
+    private List<IntelligenceCategoryOutcome> outcomes;
 
     @BeforeEach
     void setUp() {
@@ -53,29 +56,24 @@ class MenuIntelligenceAnalysisServiceTest {
 
         context = org.mockito.Mockito.mock(MenuIntelligenceContext.class);
         suggestions = org.mockito.Mockito.mock(ValidatedMenuFeedbackSuggestions.class);
+        outcomes = List.of();
 
         analysisService = new MenuIntelligenceAnalysisService(
-                contextBuilder,
+                runService,
                 aiProcessingService,
                 persistenceService
         );
     }
 
     @Test
-    void shouldCompleteAnalysisSuccessfully() {
-        when(persistenceService.startAnalysisRun(
-                messId, currentStart, currentEnd
-        )).thenReturn(analysisRunId);
-
-        when(contextBuilder.buildWithComparison(
+    void shouldDelegateRunLifecycleToRunService() {
+        when(runService.analyzeMess(
                 messId,
                 currentStart,
                 currentEnd,
                 previousStart,
                 previousEnd
-        )).thenReturn(context);
-
-        when(aiProcessingService.process(context)).thenReturn(suggestions);
+        )).thenReturn(true);
 
         boolean result = analysisService.analyzeMess(
                 messId,
@@ -87,128 +85,96 @@ class MenuIntelligenceAnalysisServiceTest {
 
         assertTrue(result);
 
-        verify(persistenceService).startAnalysisRun(
-                messId, currentStart, currentEnd
-        );
-
-        verify(contextBuilder).buildWithComparison(
+        verify(runService).analyzeMess(
                 messId,
                 currentStart,
                 currentEnd,
                 previousStart,
                 previousEnd
         );
+    }
+
+    @Test
+    void shouldCompleteAnalysisSuccessfully() {
+        when(aiProcessingService.process(context)).thenReturn(suggestions);
+
+        boolean result = analysisService.continueAnalysis(
+                messId,
+                analysisRunId,
+                context,
+                outcomes
+        );
+
+        assertTrue(result);
 
         verify(aiProcessingService).process(context);
 
         verify(persistenceService).completeAnalysisRun(
                 messId,
                 analysisRunId,
-                suggestions
+                suggestions,
+                outcomes
         );
+    }
+
+    @Test
+    void shouldNotStartOrLockTheRunAgainWhenContinuing() {
+        when(aiProcessingService.process(context)).thenReturn(suggestions);
+
+        analysisService.continueAnalysis(
+                messId,
+                analysisRunId,
+                context,
+                outcomes
+        );
+
+        /*
+         * The run is created and locked by the run service only.
+         */
+        verify(persistenceService, org.mockito.Mockito.never())
+                .startAnalysisRun(
+                        org.mockito.ArgumentMatchers.anyLong(),
+                        org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any());
     }
 
     @Test
     void shouldMarkAnalysisRunFailedWhenAiProcessingFails() {
-        when(persistenceService.startAnalysisRun(
-                messId, currentStart, currentEnd
-        )).thenReturn(analysisRunId);
-
-        when(contextBuilder.buildWithComparison(
-                messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
-        )).thenReturn(context);
-
         when(aiProcessingService.process(context))
                 .thenThrow(new RuntimeException("AI processing failed"));
 
-        boolean result = analysisService.analyzeMess(
+        boolean result = analysisService.continueAnalysis(
                 messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
+                analysisRunId,
+                context,
+                outcomes
         );
 
-        org.junit.jupiter.api.Assertions.assertFalse(result);
+        assertFalse(result);
 
         verify(persistenceService).markAnalysisRunFailed(
                 messId, analysisRunId
         );
-
-        org.mockito.Mockito.verify(
-                persistenceService,
-                org.mockito.Mockito.never()
-        ).completeAnalysisRun(
-                messId, analysisRunId, suggestions
-        );
-    }
-
-    @Test
-    void shouldMarkAnalysisRunFailedWhenContextBuildingFails() {
-        when(persistenceService.startAnalysisRun(
-                messId, currentStart, currentEnd
-        )).thenReturn(analysisRunId);
-
-        when(contextBuilder.buildWithComparison(
-                messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
-        )).thenThrow(new RuntimeException("Context building failed"));
-
-        boolean result = analysisService.analyzeMess(
-                messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
-        );
-
-        org.junit.jupiter.api.Assertions.assertFalse(result);
-
-        verify(persistenceService).markAnalysisRunFailed(
-                messId, analysisRunId
-        );
-
-        org.mockito.Mockito.verifyNoInteractions(aiProcessingService);
     }
 
     @Test
     void shouldMarkAnalysisRunFailedWhenSuggestionPersistenceFails() {
-        when(persistenceService.startAnalysisRun(
-                messId, currentStart, currentEnd
-        )).thenReturn(analysisRunId);
-
-        when(contextBuilder.buildWithComparison(
-                messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
-        )).thenReturn(context);
-
         when(aiProcessingService.process(context)).thenReturn(suggestions);
 
         org.mockito.Mockito.doThrow(
                 new RuntimeException("Suggestion persistence failed")
         ).when(persistenceService).completeAnalysisRun(
-                messId, analysisRunId, suggestions
+                messId, analysisRunId, suggestions, outcomes
         );
 
-        boolean result = analysisService.analyzeMess(
+        boolean result = analysisService.continueAnalysis(
                 messId,
-                currentStart,
-                currentEnd,
-                previousStart,
-                previousEnd
+                analysisRunId,
+                context,
+                outcomes
         );
 
-        org.junit.jupiter.api.Assertions.assertFalse(result);
+        assertFalse(result);
 
         verify(persistenceService).markAnalysisRunFailed(
                 messId, analysisRunId
@@ -216,10 +182,19 @@ class MenuIntelligenceAnalysisServiceTest {
     }
 
     @Test
-    void shouldNotMarkRunFailedWhenAnalysisRunCreationFails() {
-        when(persistenceService.startAnalysisRun(
-                messId, currentStart, currentEnd
-        )).thenThrow(new RuntimeException("Could not create analysis run"));
+    void shouldDelegateRunFailureHandlingToRunService() {
+        /*
+         * The run service owns the run lifecycle, including the
+         * handling of a failed run creation. The analysis service is
+         * a thin delegate and does not start or lock the run itself.
+         */
+        when(runService.analyzeMess(
+                messId,
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
+        )).thenReturn(false);
 
         boolean result = analysisService.analyzeMess(
                 messId,
@@ -229,15 +204,16 @@ class MenuIntelligenceAnalysisServiceTest {
                 previousEnd
         );
 
-        org.junit.jupiter.api.Assertions.assertFalse(result);
+        assertFalse(result);
 
-        org.mockito.Mockito.verify(
-                persistenceService,
-                org.mockito.Mockito.never()
-        ).markAnalysisRunFailed(
-                messId, analysisRunId
+        verify(runService).analyzeMess(
+                messId,
+                currentStart,
+                currentEnd,
+                previousStart,
+                previousEnd
         );
 
-        org.mockito.Mockito.verifyNoInteractions(contextBuilder, aiProcessingService);
+        verifyNoInteractions(persistenceService);
     }
 }

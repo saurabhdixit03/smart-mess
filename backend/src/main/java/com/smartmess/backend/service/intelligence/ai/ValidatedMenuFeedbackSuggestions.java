@@ -8,6 +8,8 @@ public record ValidatedMenuFeedbackSuggestions(
 
         List<ValidatedDishSuggestion> dishSuggestions,
 
-        List<OverallMealSuggestion> overallMealSuggestions
+        List<OverallMealSuggestion> overallMealSuggestions,
+
+        List<ValidatedMenuCombinationSuggestion> combinationSuggestions
 ) {
 }

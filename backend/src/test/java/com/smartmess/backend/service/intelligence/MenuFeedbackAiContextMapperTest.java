@@ -2,19 +2,24 @@ package com.smartmess.backend.service.intelligence;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartmess.backend.config.MenuIntelligenceProperties;
 import com.smartmess.backend.mapper.MenuFeedbackAiContextMapper;
 import com.smartmess.backend.repository.projection.OverallMealFeedbackProjection;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationEligibilityEvaluator;
+import com.smartmess.backend.service.intelligence.combination.MenuCombinationSummary;
 
 class MenuFeedbackAiContextMapperTest {
 
@@ -30,7 +35,9 @@ class MenuFeedbackAiContextMapperTest {
         mapper = new MenuFeedbackAiContextMapper(
                 new FeedbackCommentSanitizer(),
                 new FeedbackCommentProcessor(),
-                properties
+                properties,
+                new MenuCombinationEligibilityEvaluator(properties),
+                new ObjectMapper()
         );
     }
 
@@ -217,6 +224,204 @@ class MenuFeedbackAiContextMapperTest {
         }
     }
 
+    @Test
+    void shouldIncludeOnlyEligibleCombinationsInTheAiContext() {
+
+        MenuCombinationSummary eligible = createCombinationSummary(
+                "LUNCH|12|34",
+                12L,
+                "Aloo Gobi",
+                34L,
+                "Paneer Masala",
+                4L,
+                9L);
+
+        MenuCombinationSummary ineligible = createCombinationSummary(
+                "DINNER|12|34",
+                12L,
+                "Aloo Gobi",
+                34L,
+                "Paneer Masala",
+                1L,
+                2L);
+
+        MenuIntelligenceContext context = createContext(
+                List.of(),
+                List.of(),
+                List.of(),
+                PERIOD_START,
+                PERIOD_END,
+                List.of(),
+                List.of(eligible, ineligible));
+
+        MenuFeedbackAiContext result = mapper.toAiContext(context);
+
+        assertEquals(1, result.combinations().size());
+
+        MenuCombinationAiContext combination = result.combinations().get(0);
+
+        assertEquals("LUNCH|12|34", combination.combinationId());
+
+        assertEquals(
+                com.smartmess.backend.enums.MealSession.LUNCH,
+                combination.mealSession());
+
+        /*
+         * The primary pair is exposed in canonical sorted order.
+         */
+        assertEquals(12L, combination.canonicalSabjiOneDishId());
+        assertEquals("Aloo Gobi", combination.canonicalSabjiOneDishName());
+        assertEquals(34L, combination.canonicalSabjiTwoDishId());
+        assertEquals("Paneer Masala", combination.canonicalSabjiTwoDishName());
+
+        assertEquals(4L, combination.menuOccurrences());
+        assertEquals(9L, combination.feedbackSubmissions());
+    }
+
+    @Test
+    void shouldOrderTheCanonicalPairByDishId() {
+
+        /*
+         * The slot order is the reverse of the canonical order, so
+         * the higher dish ID is served in the first Sabji slot.
+         */
+        MenuCombinationSummary summary = createCombinationSummary(
+                "LUNCH|12|34",
+                34L,
+                "Paneer Masala",
+                12L,
+                "Aloo Gobi",
+                4L,
+                9L);
+
+        MenuIntelligenceContext context = createContext(
+                List.of(),
+                List.of(),
+                List.of(),
+                PERIOD_START,
+                PERIOD_END,
+                List.of(),
+                List.of(summary));
+
+        MenuFeedbackAiContext result = mapper.toAiContext(context);
+
+        MenuCombinationAiContext combination = result.combinations().get(0);
+
+        assertEquals(12L, combination.canonicalSabjiOneDishId());
+        assertEquals("Aloo Gobi", combination.canonicalSabjiOneDishName());
+        assertEquals(34L, combination.canonicalSabjiTwoDishId());
+        assertEquals("Paneer Masala", combination.canonicalSabjiTwoDishName());
+    }
+
+    @Test
+    void shouldBuildADishSnapshotWithTheOriginalSlotRoles() {
+
+        MenuCombinationSummary summary = createCombinationSummary(
+                "LUNCH|12|34",
+                34L,
+                "Paneer Masala",
+                12L,
+                "Aloo Gobi",
+                4L,
+                9L);
+
+        MenuIntelligenceContext context = createContext(
+                List.of(),
+                List.of(),
+                List.of(),
+                PERIOD_START,
+                PERIOD_END,
+                List.of(),
+                List.of(summary));
+
+        MenuFeedbackAiContext result = mapper.toAiContext(context);
+
+        String snapshot = result.combinations().get(0).dishSnapshot();
+
+        assertTrue(snapshot.contains("\"combinationKey\":\"LUNCH|12|34\""));
+
+        /*
+         * The original slot roles are preserved exactly as observed,
+         * and are not replaced by the canonical order.
+         */
+        assertTrue(snapshot.contains("\"SABJI_ONE\""));
+        assertTrue(snapshot.contains("\"SABJI_TWO\""));
+
+        assertTrue(snapshot.contains("Paneer Masala"));
+        assertTrue(snapshot.contains("Aloo Gobi"));
+    }
+
+    @Test
+    void shouldReturnNoCombinationsWhenTheContextHasNone() {
+
+        MenuIntelligenceContext context = createContext(
+                List.of(),
+                List.of(),
+                List.of(),
+                PERIOD_START,
+                PERIOD_END,
+                List.of(),
+                List.of());
+
+        MenuFeedbackAiContext result = mapper.toAiContext(context);
+
+        assertEquals(0, result.combinations().size());
+    }
+
+    @Test
+    void shouldKeepExistingDishBehaviourWhenCombinationsAreAbsent() {
+
+        MenuIntelligenceContext context = createContext(
+                List.of(createDishSummary(5L)),
+                List.of(),
+                List.of(),
+                PERIOD_START,
+                PERIOD_END);
+
+        MenuFeedbackAiContext result = mapper.toAiContext(context);
+
+        assertEquals(1, result.dishFeedback().size());
+        assertEquals(0, result.combinations().size());
+    }
+
+    private MenuCombinationSummary createCombinationSummary(
+            String combinationKey,
+            Long sabjiOneDishId,
+            String sabjiOneDishName,
+            Long sabjiTwoDishId,
+            String sabjiTwoDishName,
+            long menuOccurrences,
+            long feedbackSubmissions) {
+
+        return new MenuCombinationSummary(
+                combinationKey,
+                com.smartmess.backend.enums.MealSession.LUNCH,
+                sabjiOneDishId,
+                sabjiOneDishName,
+                sabjiTwoDishId,
+                sabjiTwoDishName,
+                menuOccurrences,
+                feedbackSubmissions,
+                6L,
+                feedbackSubmissions,
+                3.8,
+                0L,
+                1L,
+                2L,
+                3L,
+                3L,
+                0.82,
+                com.smartmess.backend.service.intelligence.combination
+                        .PerformanceClassification.CONSISTENTLY_POPULAR,
+                Map.of(
+                        com.smartmess.backend.enums.MealOption.FULL,
+                        feedbackSubmissions),
+                null,
+                List.of(),
+                List.of(),
+                List.of());
+    }
+
     private MenuIntelligenceContext createContext(
             List<DishIntelligenceSummary> summaries,
             List<MenuIntelligenceObservation> observations,
@@ -238,12 +443,33 @@ class MenuFeedbackAiContextMapperTest {
             LocalDate periodEnd,
             List<OverallMealFeedbackProjection> overallObservations) {
 
+        return createContext(
+                summaries,
+                observations,
+                overallComments,
+                periodStart,
+                periodEnd,
+                overallObservations,
+                List.of()
+        );
+    }
+
+    private MenuIntelligenceContext createContext(
+            List<DishIntelligenceSummary> summaries,
+            List<MenuIntelligenceObservation> observations,
+            List<ProcessedFeedbackComment> overallComments,
+            LocalDate periodStart,
+            LocalDate periodEnd,
+            List<OverallMealFeedbackProjection> overallObservations,
+            List<MenuCombinationSummary> combinations) {
+
         return new MenuIntelligenceContext(
                 999L,
                 observations,
                 summaries,
                 overallComments,
                 overallObservations,
+                combinations,
                 periodStart,
                 periodEnd
         );

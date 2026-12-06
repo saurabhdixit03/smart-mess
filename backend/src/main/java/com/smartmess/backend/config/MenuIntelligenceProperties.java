@@ -15,4 +15,16 @@ public class MenuIntelligenceProperties {
     private int dishRatingThreshold = 5;
 
     private int overallCommentThreshold = 5;
+
+    /*
+     * Minimum distinct menu occurrences required before a menu
+     * combination is offered to the AI model.
+     */
+    private int combinationMinMenuOccurrences = 2;
+
+    /*
+     * Minimum distinct feedback submissions required before a menu
+     * combination is offered to the AI model.
+     */
+    private int combinationMinFeedbackSubmissions = 5;
 }

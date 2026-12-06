@@ -20,6 +20,12 @@ export type NavigationItem = {
   title: string;
   path: string;
   icon: LucideIcon;
+
+  /**
+   * Whether the item stays active on a child route of its own
+   * path. It is used by a section that has its own sub-pages.
+   */
+  matchPrefix?: boolean;
 };
 
 export const ownerNavigation: NavigationItem[] = [
@@ -60,10 +66,11 @@ export const ownerNavigation: NavigationItem[] = [
     icon: BarChart3,
   },
   {
-    label: "Menu Intelligence",
-    title: "Menu Intelligence",
-    path: ROUTES.MENU_INTELLIGENCE,
+    label: "Menu Insights",
+    title: "Menu Insights",
+    path: ROUTES.MENU_INSIGHTS,
     icon: BrainCircuit,
+    matchPrefix: true,
   },
   {
     label: "Settings",

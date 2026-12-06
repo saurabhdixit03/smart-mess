@@ -8,6 +8,7 @@ public record MenuFeedbackAiContext(
         LocalDate currentPeriodEnd,
         List<DishFeedbackAiContext> dishFeedback,
         List<ProcessedFeedbackComment> overallMealComments,
-        List<ProcessedFeedbackComment> currentPeriodOverallComments
+        List<ProcessedFeedbackComment> currentPeriodOverallComments,
+        List<MenuCombinationAiContext> combinations
 ) {
 }

@@ -1,6 +1,7 @@
 package com.smartmess.backend.repository;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -20,6 +21,20 @@ public interface MenuIntelligenceAnalysisRunRepository
     findFirstByMess_MessIdAndStatusOrderByAnalysisRunIdDesc(
             Long messId,
             AnalysisRunStatus status
+    );
+
+    /**
+     * Retrieves the latest run that reached a terminal state.
+     *
+     * A terminal state is a run that finished, whether it succeeded,
+     * failed or lacked sufficient data. The owner is shown the most
+     * recent outcome of the analysis, including the reason a category
+     * was skipped.
+     */
+    Optional<MenuIntelligenceAnalysisRun>
+            findFirstByMess_MessIdAndStatusInOrderByAnalysisRunIdDesc(
+                Long messId,
+                List<AnalysisRunStatus> statuses
     );
 
     boolean existsByMess_MessIdAndPeriodStartAndPeriodEndAndStatus(

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.smartmess.backend.dto.request.UpdateAnalysisPeriodRequest;
 import com.smartmess.backend.dto.request.UpdateResponseWindowRequest;
 import com.smartmess.backend.dto.request.UpdateWeeklyScheduleRequest;
 import com.smartmess.backend.dto.response.ApiResponse;
@@ -78,6 +79,24 @@ public class MessSettingsController {
         return ResponseEntity.ok(
                 ApiResponse.success(
                         "Weekly schedule updated successfully.",
+                        httpRequest.getRequestURI(),
+                        response
+                )
+        );
+    }
+
+    @PutMapping("/analysis-period")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<ApiResponse<MessSettingsResponse>> updateAnalysisPeriod(
+            @Valid @RequestBody UpdateAnalysisPeriodRequest request,
+            HttpServletRequest httpRequest) {
+
+        MessSettingsResponse response =
+                messSettingsService.updateAnalysisPeriod(request);
+
+        return ResponseEntity.ok(
+                ApiResponse.success(
+                        "Analysis period updated successfully.",
                         httpRequest.getRequestURI(),
                         response
                 )

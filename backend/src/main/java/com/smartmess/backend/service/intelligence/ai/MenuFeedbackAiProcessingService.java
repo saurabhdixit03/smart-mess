@@ -30,6 +30,15 @@ public class MenuFeedbackAiProcessingService {
         this.responseValidator = responseValidator;
     }
 
+    /**
+     * Processes all eligible intelligence categories with one shared
+     * Gemini request.
+     *
+     * The AI context is self-filtering: it only contains the dishes
+     * and combinations that meet the eligibility thresholds, so an
+     * empty context means no category is eligible and the model is
+     * never called at all.
+     */
     public ValidatedMenuFeedbackSuggestions process(
             MenuIntelligenceContext sourceContext) {
 
@@ -46,13 +55,24 @@ public class MenuFeedbackAiProcessingService {
                                 aiContext.currentPeriodOverallComments()
                         );
 
-        if (!hasEligibleDishFeedback && !hasEligibleOverallComments) {
+        boolean hasEligibleCombinations =
+                aiContext.combinations() != null
+                        && !aiContext.combinations().isEmpty();
+
+        if (!hasEligibleDishFeedback
+                && !hasEligibleOverallComments
+                && !hasEligibleCombinations) {
+
             return new ValidatedMenuFeedbackSuggestions(
+                    List.of(),
                     List.of(),
                     List.of()
             );
         }
 
+        /*
+         * One Gemini request for all eligible categories.
+         */
         var aiResponse = aiService.generateSuggestions(aiContext);
 
         return responseValidator.validate(

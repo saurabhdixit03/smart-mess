@@ -1,15 +1,12 @@
 
 package com.smartmess.backend.service.intelligence.ai;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.ZoneId;
-import java.time.temporal.TemporalAdjusters;
-
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import com.smartmess.backend.security.CustomerSecurity;
+import com.smartmess.backend.service.intelligence.AnalysisPeriod;
+import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 
 import lombok.RequiredArgsConstructor;
 
@@ -17,20 +14,35 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class MenuIntelligenceTriggerService {
 
-    private static final ZoneId ANALYSIS_ZONE =
-            ZoneId.of("Asia/Kolkata");
-
     private final CustomerSecurity customerSecurity;
 
-    private final ObjectProvider<MenuIntelligenceAnalysisService>
-            analysisServiceProvider;
+    private final AnalysisPeriodResolver periodResolver;
 
+    private final ObjectProvider<MenuIntelligenceRunService>
+            runServiceProvider;
+
+    /**
+     * Triggers an analysis for the authenticated owner's mess using
+     * the saved analysis period preference.
+     */
     public boolean triggerAnalysis() {
 
-        MenuIntelligenceAnalysisService analysisService =
-                analysisServiceProvider.getIfAvailable();
+        return triggerAnalysis(null);
+    }
 
-        if (analysisService == null) {
+    /**
+     * Triggers an analysis for the authenticated owner's mess.
+     *
+     * @param overrideDays a one-time analysis period override, or null
+     *                     to use the saved owner preference. An
+     *                     override is never persisted.
+     */
+    public boolean triggerAnalysis(Integer overrideDays) {
+
+        MenuIntelligenceRunService runService =
+                runServiceProvider.getIfAvailable();
+
+        if (runService == null) {
             throw new IllegalStateException(
                     "AI menu analysis is currently unavailable."
             );
@@ -39,29 +51,15 @@ public class MenuIntelligenceTriggerService {
         // Resolve tenant from the authenticated account.
         Long messId = customerSecurity.getCurrentMessId();
 
-        // Use the same weekly periods as the existing scheduler.
-        LocalDate currentPeriodEnd =
-                LocalDate.now(ANALYSIS_ZONE).with(
-                        TemporalAdjusters.previousOrSame(
-                                DayOfWeek.SATURDAY
-                        )
-                );
+        AnalysisPeriod period =
+                periodResolver.resolve(messId, overrideDays);
 
-        LocalDate currentPeriodStart =
-                currentPeriodEnd.minusDays(6);
-
-        LocalDate previousPeriodEnd =
-                currentPeriodStart.minusDays(1);
-
-        LocalDate previousPeriodStart =
-                previousPeriodEnd.minusDays(6);
-
-        return analysisService.analyzeMess(
+        return runService.analyzeMess(
                 messId,
-                currentPeriodStart,
-                currentPeriodEnd,
-                previousPeriodStart,
-                previousPeriodEnd
+                period.currentStart(),
+                period.currentEnd(),
+                period.previousStart(),
+                period.previousEnd()
         );
     }
 }

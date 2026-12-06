@@ -1,5 +1,6 @@
 package com.smartmess.backend.repository;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -10,6 +11,7 @@ import org.springframework.data.repository.query.Param;
 import com.smartmess.backend.entity.Customer;
 import com.smartmess.backend.entity.MealFeedback;
 import com.smartmess.backend.entity.MealRecord;
+import com.smartmess.backend.repository.projection.CombinationCommentProjection;
 import com.smartmess.backend.repository.projection.DishFeedbackAnalyticsProjection;
 import com.smartmess.backend.repository.projection.DishFeedbackCommentProjection;
 import com.smartmess.backend.repository.projection.OverallMealFeedbackProjection;
@@ -136,5 +138,55 @@ public interface MealFeedbackRepository
             """)
     List<OverallMealFeedbackProjection> getOverallMealFeedbackObservations(
             @Param("messId") Long messId
+    );
+
+    /*
+     * Combination Comments Query
+     *
+     * Returns every customer comment together with its feedback-to-menu
+     * linkage and the dish it was attached to.
+     *
+     * Comments are read directly from MealFeedback rather than from
+     * DishFeedbackRating rows, so an overall comment is never lost when
+     * the feedback does not produce dish rating rows.
+     *
+     * A null commentedDishId identifies an overall meal comment.
+     * A non-null commentedDishId identifies a dish-specific comment.
+     *
+     * The date range restricts the comments to a single analysis
+     * window. A null start or end date leaves the window unbounded.
+     *
+     * Results are restricted to the authenticated mess.
+     */
+    @Query("""
+            SELECT
+                feedback.mealFeedbackId AS mealFeedbackId,
+                menu.menuId AS menuId,
+                menu.menuDate AS menuDate,
+                menu.mealSession AS mealSession,
+                mealRecord.customer.customerId AS customerId,
+                feedback.commentedDish.dishId AS commentedDishId,
+                feedback.commentedDish.name AS commentedDishName,
+                feedback.commonComment AS comment
+
+            FROM MealFeedback feedback
+
+            JOIN feedback.mealRecord mealRecord
+            JOIN mealRecord.menu menu
+
+            WHERE feedback.mess.messId = :messId
+              AND feedback.commonComment IS NOT NULL
+              AND (:startDate IS NULL OR menu.menuDate >= :startDate)
+              AND (:endDate IS NULL OR menu.menuDate <= :endDate)
+
+            ORDER BY
+                menu.menuDate DESC,
+                menu.menuId DESC,
+                feedback.mealFeedbackId
+            """)
+    List<CombinationCommentProjection> getCombinationComments(
+            @Param("messId") Long messId,
+            @Param("startDate") LocalDate startDate,
+            @Param("endDate") LocalDate endDate
     );
 }

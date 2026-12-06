@@ -6,6 +6,8 @@ public record MenuFeedbackAiResponse(
 
         List<DishSuggestion> dishSuggestions,
 
-        List<OverallMealSuggestion> overallMealSuggestions
+        List<OverallMealSuggestion> overallMealSuggestions,
+
+        List<MenuCombinationSuggestion> menuCombinationSuggestions
 ) {
 }
