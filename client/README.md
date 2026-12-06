@@ -2,18 +2,27 @@
 
 The owner and customer front end for Smart Mess, built with React, TypeScript and Vite.
 
-## AI menu intelligence
+## Menu Insights
 
-The owner dashboard includes a **Menu Intelligence** page that surfaces AI-generated menu suggestions. The page reads from two endpoints, and it is worth understanding that they are populated by different paths.
+The owner dashboard has a **Menu Insights** section with two directly navigable pages. The old `menu-intelligence` route redirects to the statistics page, so existing links still work.
+
+| Route | Page | Contents |
+| --- | --- | --- |
+| `/owner/menu-insights` | Statistics & Analytics | Recorded menu performance, feedback and historical trends. |
+| `/owner/menu-insights/ai` | AI Intelligence | AI-generated observations and recommendations for the dish, overall meal and combination categories. |
+
+The statistics page reads the combination analytics and the dish statistics. The AI page reads the AI suggestions and the per-category analysis status. It is worth understanding that the two pages are populated by different paths.
 
 | Source | Endpoint | Contents |
 | --- | --- | --- |
 | `dishes` | `GET /api/menu-intelligence/dishes` | Per-dish rating intelligence, including the `aiSuggestion` field attached to each dish. |
 | `overview` | `GET /api/menu-intelligence/overview` | The latest successful analysis run and the suggestions it produced. |
+| `combinations` | `GET /api/menu-intelligence/combinations` | The combination suggestions of the latest successful run. |
+| `categories` | `GET /api/menu-intelligence/categories` | The per-category status and skip reason of the latest finished run. |
 
-**Generate AI Insights** calls `POST /api/menu-intelligence/analyze`, then refreshes both sources. The button is disabled while a run is in progress, and the page shows an "AI is analyzing your menu and customer feedback" status message for the duration.
+**Generate AI Insights** calls `POST /api/menu-intelligence/analyze`, then refreshes the loaded sources. The button is disabled while a run is in progress, and the page shows an "AI is analyzing your menu and customer feedback" status message for the duration.
 
-Overall-meal suggestions, which are not tied to a single dish, are rendered by `OverallMenuSuggestions` from the `overview` response. Dish-specific suggestions are rendered per dish from the `dishes` response.
+Overall-meal suggestions, which are not tied to a single dish, are rendered by `OverallMenuSuggestions` from the `overview` response. Dish-specific suggestions are rendered per dish from the `dishes` response. Combination suggestions are rendered from the `combinations` response. Each AI category has a subject selector, so the owner can switch between the available recommendations.
 
 The AI feature lives in the backend. It is powered by Spring AI with Google Gemini, is disabled by default and is enabled by setting `spring.ai.model.chat=google-genai` on the server. When it is disabled, the analyze endpoint responds with `503` and the page reports that AI menu analysis is currently unavailable. See the Postman README for the full backend implementation details.
 

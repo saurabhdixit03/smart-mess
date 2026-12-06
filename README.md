@@ -240,7 +240,18 @@ With `spring.ai.model.chat` left at `none`, the application starts normally with
 - The scheduled cycle calls Gemini once per mess, sequentially. On a multi-tenant deployment this can reach Gemini rate limits, and there is currently no retry or backoff on the call.
 - The AI context includes all-time statistics and comments for each dish with no cap on the number of distinct comments, so a high-volume mess can produce a very large request.
 - The analysis period is a rolling window of completed days, so the scheduled run and a manual run on the same day analyze the same period. The second run is rejected as already existing, and the endpoint reports this as a failed analysis rather than as an already-analyzed period. A manual run with a one-time `periodDays` override analyzes a different window and is not affected.
-- The Gemini integration path has not been exercised against the live API. `MenuIntelligenceGeminiIT` is the only test that calls the real Gemini endpoint, and it needs a valid `GEMINI_API_KEY` and an unused analysis period. Run it before treating the Gemini path as verified.
+- The Gemini integration path has not been exercised against the live API. `MenuIntelligenceGeminiIT` is the only test that calls the real Gemini endpoint, and it needs a valid `GEMINI_API_KEY` and an unused analysis period. Run it before treating the Gemini path as verified. It was also not triggered in production, because production does not yet hold sufficient real feedback evidence.
+
+### Release status
+
+Menu Combination Intelligence was merged into `main` through pull request #76 (`feat: add menu combination intelligence`, merge commit `8742f1f`) and deployed to production on 2026-12-06. The production schema update completed and was verified, and owner login and the Menu Insights page were manually verified in production.
+
+Two non-blocking Spring configuration warnings were observed during the production startup and remain unresolved. They are pre-existing and unrelated to this feature:
+
+- A custom `AuthenticationProvider` is registered in `SecurityConfig` without a matching `UserDetailsService`.
+- `spring.jpa.open-in-view` is not configured and keeps its Spring Boot default of `true`.
+
+The detailed requirements plan, the phase history and the release closure record are in [`docs/menu-combination-intelligence-requirements.md`](docs/menu-combination-intelligence-requirements.md).
 
 ## Architecture
 
@@ -571,7 +582,7 @@ The backend and frontend are hosted on Render, with MySQL hosted on Aiven. Front
 
 Production disables demo seeding and uses `spring.jpa.hibernate.ddl-auto=update`. The project does not use a migration framework, so Hibernate applies schema changes when the backend starts. Back up the database before deploying a release that changes the schema.
 
-Menu Combination Intelligence adds the following schema objects:
+Menu Combination Intelligence adds the following schema objects. They were applied to the production database when pull request #76 was deployed on 2026-12-06, and the resulting schema was verified afterwards:
 
 - A new table `menu_intelligence_combination_suggestions`.
 - Six nullable columns on `menu_intelligence_analysis_runs`: `dish_intelligence_status`, `dish_intelligence_skip_reason`, `overall_meal_intelligence_status`, `overall_meal_intelligence_skip_reason`, `menu_combination_intelligence_status` and `menu_combination_intelligence_skip_reason`. The status columns are MySQL `ENUM` values and the skip reasons are `VARCHAR(64)`.

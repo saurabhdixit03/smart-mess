@@ -1,8 +1,8 @@
 # Smart Mess — Menu Combination Intelligence
 ## Development Requirements & Phase-by-Phase Implementation Plan
 
-**Version:** 1.2  
-**Status:** Phases 0–6 completed on `feature/menu-combination-intelligence`. Phase 7 (final review, documentation and release) in progress.  
+**Version:** 1.3  
+**Status:** Phases 0–7 completed. Merged to `main` via pull request #76 (`8742f1f`) and deployed to production on 2026-12-06. Live Gemini production execution remains unverified because production does not yet hold sufficient real feedback evidence.  
 **Project:** Smart Mess – Smart Meal Planning & Mess Operations Platform
 
 ---
@@ -586,7 +586,9 @@ The feature should primarily be a read-side analytical extension.
 
 The current project does not use Flyway or Liquibase.
 
-Both development and production configuration currently use `ddl-auto=update`, despite the README describing production differently.
+Both development and production configuration use `ddl-auto=update`. The README describes the production setting the same way.
+
+The Menu Combination Intelligence schema changes were applied to the production database through Hibernate when pull request #76 was deployed on 2026-12-06, and the resulting schema was verified afterwards. The changes were additive and backward compatible, and the existing production analysis data was preserved.
 
 Before adding schema changes:
 
@@ -866,7 +868,7 @@ Do not perform an unrelated UI redesign.
 
 ## Phase 6 — Integration Testing and Regression Verification
 
-**Status: Completed — verified by the read-only Phase 6 audit against the implementation and existing test evidence. No separate code commit; Phase 6 produced no implementation changes. The live Gemini path was not exercised, and two pre-existing baseline test failures remain that are unrelated to this feature.**
+**Status: Completed — verified by the read-only Phase 6 audit against the implementation and existing test evidence. No separate code commit; Phase 6 produced no implementation changes. The live Gemini path was not exercised. The two pre-existing baseline test failures noted at the time have since been resolved and are recorded under the Final Release Closure section.**
 
 Perform complete verification.
 
@@ -901,20 +903,69 @@ Test schema changes using a safe local/test database.
 
 ## Phase 7 — Final Review, Documentation and Release
 
-**Status: In progress — Step 1 (documentation and release readiness) completed. The pull request, the final verification against the merge candidate and the merge into `main` have not been performed yet.**
+**Status: Completed — pull request #76 opened, reviewed, merged into `main` as `8742f1f`, and deployed to production on 2026-12-06. Production schema verification and a production smoke test are recorded below. Live Gemini production execution was intentionally not triggered.**
 
-- Review the complete implementation diff.
-- Verify all implementation phases are committed.
-- Verify the feature branch is pushed.
-- Open or update the pull request.
-- Review the pull request changes.
-- Run final verification against the merge candidate.
-- Merge into `main` after successful verification.
-- Confirm the merged commit and remote branch state.
-- Update relevant project documentation.
-- Provide a final implementation summary and test report.
+- Review the complete implementation diff. — Done.
+- Verify all implementation phases are committed. — Done; every phase commit below is an ancestor of `main`.
+- Verify the feature branch is pushed. — Done.
+- Open or update the pull request. — Done; pull request #76, `feat: add menu combination intelligence`.
+- Review the pull request changes. — Done; 160 files, +21,177 / −836, 14 commits.
+- Run final verification against the merge candidate. — Done; see the Final Release Closure section.
+- Merge into `main` after successful verification. — Done; merge commit `8742f1f`.
+- Confirm the merged commit and remote branch state. — Done; the pull request head `8a28413a` is an ancestor of `main`.
+- Update relevant project documentation. — Done; this document, the root `README.md`, `client/README.md` and `postman/README.md`.
+- Provide a final implementation summary and test report. — Done; see the Final Release Closure section.
 
 Do not claim a push or merge succeeded without verifying the Git result.
+
+## Phase 7 — Final Release Closure
+
+### Release summary
+
+Menu Combination Intelligence is released. The feature was developed on `feature/menu-combination-intelligence` across fourteen milestone commits, merged into `main` through pull request #76 and deployed to the Render-hosted production environment on 2026-12-06.
+
+### Merge and deployment confirmation
+
+| Item | Verified value |
+| --- | --- |
+| Pull request | #76 — `feat: add menu combination intelligence` |
+| Merge commit on `main` | `8742f1f` — "Merge pull request #76 from saurabhdixit03/feature/menu-combination-intelligence" |
+| Pull request head | `8a28413a`, confirmed an ancestor of `main` |
+| Frontend deployment | Render deployment completed |
+| Backend deployment | Render deployment completed, backend startup succeeded, service reported live |
+| Production database | Aiven MySQL 8.4.11, database `defaultdb` |
+| Schema management | Hibernate `spring.jpa.hibernate.ddl-auto=update`; the project uses no migration framework |
+
+### Production database verification
+
+Verified against the production database after deployment:
+
+- `INSUFFICIENT_DATA` is present in the `menu_intelligence_analysis_runs.status` enum.
+- All six category status and skip-reason columns exist on `menu_intelligence_analysis_runs`.
+- `mess_settings.analysis_period_days` exists.
+- `menu_intelligence_combination_suggestions` was created with its expected columns, indexes and foreign keys.
+- Existing production analysis data was preserved.
+
+### Available smoke-test evidence
+
+Owner login and the Menu Insights page were manually verified in production. The backend logs showed a successful startup, and Render confirmed the service was live.
+
+### Outstanding verification limitations
+
+- **Live Gemini production execution is unverified.** It was intentionally not triggered because production does not yet hold sufficient real feedback evidence. No artificial feedback was generated and no API quota was consumed. `MenuIntelligenceGeminiIT` remains the only test that exercises the real Gemini endpoint, and it still requires a valid `GEMINI_API_KEY`, the exact local `smart_mess` database and an unused analysis period.
+- **Two non-blocking Spring configuration warnings were observed during the production startup and remain unresolved.** They are pre-existing and are unrelated to this feature:
+  - A custom `AuthenticationProvider` is registered in `SecurityConfig` without a matching `UserDetailsService`, so Spring Security reports the default authentication configuration as overridden.
+  - `spring.jpa.open-in-view` is not configured anywhere and therefore keeps its Spring Boot default of `true`, which Spring warns about.
+
+### Final known issues and follow-up items
+
+- The two Spring configuration warnings above are documented rather than fixed. Fixing them is outside the scope of this feature and would change application configuration.
+- The backend CI job packages the application with `-DskipTests`, so the backend test suite is not enforced by GitHub Actions. The suites are run locally before merging.
+- `client/src/features/customer/menu/pages/MenuPage.tsx` carries pre-existing lint errors that are unrelated to this feature and are not touched by it.
+
+### Final acceptance criteria status
+
+Acceptance criterion 25 is now satisfied: the feature was committed, pushed and merged through the agreed GitHub workflow. All 25 criteria are implemented. Criterion 24 is satisfied by the local test evidence recorded in the closure report. The live Gemini path of criteria 18 to 20 is implemented and unit-tested, but a live production execution remains outstanding for the reason given above.
 
 # 15. GitHub and Version Control Requirements
 
@@ -1027,6 +1078,38 @@ The feature is considered complete only when:
 23. Tenant isolation is preserved.
 24. Existing tests and new tests pass.
 25. The feature is committed, pushed and merged through the agreed GitHub workflow.
+
+## 17.1 Acceptance criteria evidence
+
+The status below is recorded from the actual implementation, the test evidence and the production verification, not from the plan alone.
+
+| # | Status | Evidence |
+| --- | --- | --- |
+| 1 | Implemented and verified | `AnalysisPeriodResolver` supports exactly 7, 15 and 30 days and defaults to 7. `PUT /api/settings/analysis-period` persists the preference on the mess settings record. Covered by `AnalysisPeriodResolverTest` (14) and `SupportedAnalysisPeriodValidatorTest` (4). |
+| 2 | Implemented and verified | The scheduler and the manual trigger both resolve the period through the same `AnalysisPeriodResolver`, which reads the saved preference. Covered by `MenuIntelligenceSchedulerTest` (5). |
+| 3 | Implemented and verified | `AnalysisPeriodResolver.resolvePeriodDays` only reads the saved preference and never writes it, so an override is never persisted. Covered by `analysisPeriodOverride.test.ts` (10) and the controller regression test `shouldForwardOneTimePeriodOverrideToTriggerService`. |
+| 4 | Implemented and verified | The period is resolved once per run and carried on the shared intelligence context used by all three categories. Covered by `IntelligenceCategoryEligibilityServiceTest` (7). |
+| 5 | Implemented and verified | The current window ends on the last completed day in the configured time zone, the previous window has the same length and the two never overlap. Covered by `AnalysisPeriodResolverTest` (14) and `HistoricalAnalysisWindowTest` (7). |
+| 6 | Implemented and verified | Combination identity uses the canonical sorted dish IDs, so the pair order does not matter. The original slot roles are preserved separately in the dish snapshot. Covered by `MenuCombinationCalculatorTest` (31). |
+| 7 | Implemented and verified | The meal session is part of the combination key, so lunch and dinner are separate analytical contexts. Covered by `MenuCombinationCalculatorTest` (31). |
+| 8 | Implemented and verified | Supporting dish variations and the MealOption context are computed as supporting dimensions only and never influence identity or eligibility. `MenuCombinationEligibilityEvaluator` reads primary metrics only. |
+| 9 | Implemented and verified | Feedback submissions are counted from a distinct feedback identifier set, never from observation rows. Covered by `MenuCombinationCalculatorTest` (31). |
+| 10 | Implemented and verified | Serving occurrences are counted from distinct menu identifiers, so several customers rating one menu count once. Covered by `MenuCombinationCalculatorTest` (31). |
+| 11 | Implemented and verified | Customers are counted from a distinct customer identifier set. Covered by `MenuCombinationCalculatorTest` (31). |
+| 12 | Implemented and verified | The derived combination rating is documented and labelled as the mean of the two primary Sabji ratings, never as a customer-submitted overall meal rating. The application collects no overall meal rating. |
+| 13 | Implemented and verified | Overall meal comments and pair dish comments are read from separate columns and reported separately, so the attribution is never lost. Covered by `FeedbackCommentProcessorTest` (4) and `MenuCombinationCalculatorTest` (31). |
+| 14 | Implemented and verified | Dish Intelligence behaviour is unchanged; the existing dish intelligence regression tests still pass. Covered by `DishIntelligenceCalculatorTest` (5) and `MenuIntelligenceServiceImplTest` (25). |
+| 15 | Implemented and verified | Only combinations that pass the configured thresholds are offered to the model, and the validator rejects any suggestion that references a combination the backend did not supply. Covered by `MenuCombinationEligibilityEvaluatorTest` (6) and `MenuFeedbackAiResponseValidatorTest` (21). |
+| 16 | Implemented and verified | A failed or insufficient-data run is reused, and its stale suggestions are deleted before the retry, while a successful or running period stays protected. Covered by `MenuIntelligenceRunServiceTest` (11) and `MenuIntelligenceSuggestionPersistenceServiceTest` (21). |
+| 17 | Implemented and verified | Each category keeps its own status and skip reason, and the three are evaluated independently. A run with no eligible category is recorded as `INSUFFICIENT_DATA` without calling the model. Covered by `IntelligenceCategoryEligibilityServiceTest` (7). |
+| 18 | Implemented, not verified against the live API | Exactly one Gemini call site exists in the backend, and one request carries the evidence for all eligible categories. Covered by `MenuFeedbackAiProcessingServiceTest` (7). The live production execution is still outstanding. |
+| 19 | Implemented, not verified against the live API | Combination suggestions are validated against a backend-generated whitelist; an unknown ID and a duplicate ID are both rejected. Covered by `MenuFeedbackAiResponseValidatorTest` (21). The live production execution is still outstanding. |
+| 20 | Implemented, not verified against the live API | Suggestions and their dish-name snapshot are saved in one transaction, so a run is never left partially persisted. Covered by `MenuIntelligenceSuggestionPersistenceServiceTest` (21). The live production execution is still outstanding. |
+| 21 | Implemented and verified | The historical window is resolved independently of the selected analysis period, and months without data are omitted rather than reported as zero. Covered by `HistoricalAnalysisWindowTest` (7) and `MenuCombinationAnalyticsServiceTest` (8). |
+| 22 | Implemented and verified | The owner interface shows the evidence behind every recommendation: rating distribution, consistency, supporting dish variations, meal option breakdown and the attributed comments. Covered by `StatisticsAnalyticsRender.test.tsx` (6) and `MenuInsightsRender.test.tsx` (7). |
+| 23 | Implemented and verified | The tenant is resolved from the authenticated account and never from the request body, and every query and persisted row is scoped to that mess. All eleven menu intelligence endpoints require the `OWNER` role. Covered by `MenuIntelligenceCombinationControllerTest` (13). |
+| 24 | Implemented and verified | The backend suite runs 282 tests with no failures, errors or skips. The menu intelligence frontend suite runs 125 tests across 11 files with no failures. The TypeScript build and the scoped ESLint run are clean. |
+| 25 | Implemented and verified | The feature was committed across fourteen milestone commits, pushed, and merged into `main` through pull request #76 as merge commit `8742f1f`. |
 
 ---
 
