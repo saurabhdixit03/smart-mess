@@ -16,6 +16,8 @@ export const ROUTES = {
 
   INSIGHTS: "insights",
   MENU_INTELLIGENCE: "menu-intelligence",
+  MENU_INSIGHTS: "menu-insights",
+  MENU_INSIGHTS_AI: "menu-insights/ai",
   SETTINGS: "settings",
 
   // Customer Portal

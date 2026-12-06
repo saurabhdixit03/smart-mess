@@ -26,6 +26,7 @@ type NavigationItem = {
   label: string;
   path: string;
   icon: LucideIcon;
+  matchPrefix?: boolean;
 };
 
 type SidebarAccount = {

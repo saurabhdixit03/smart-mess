@@ -17,12 +17,19 @@ type CombinationFiltersProps = {
   disabled?: boolean;
 };
 
+const selectClass =
+  "h-10 min-w-0 rounded-lg border border-[var(--color-border)] " +
+  "bg-[var(--color-surface)] px-3 text-sm text-[var(--color-text)] " +
+  "focus-visible:outline-none focus-visible:ring-2 " +
+  "focus-visible:ring-[var(--color-primary)] " +
+  "disabled:cursor-not-allowed disabled:opacity-60";
+
 /**
  * The shared filter of the menu combination intelligence section.
  *
- * The meal session filter applies to the suggestions, the statistics,
- * the history and the comparison. The history window is independent
- * of the AI analysis period.
+ * The meal session filter applies to the statistics, the history and
+ * the comparison. The history window is independent of the AI
+ * analysis period.
  */
 export default function CombinationFilters({
   mealSession,
@@ -32,10 +39,10 @@ export default function CombinationFilters({
   disabled = false,
 }: CombinationFiltersProps) {
   return (
-    <div className="flex flex-col gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:flex-row sm:items-end sm:justify-between sm:px-5">
+    <div className="flex w-full flex-col gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
       <div className="min-w-0">
         <h2 className="text-base font-semibold leading-6 text-[var(--color-text)]">
-          Menu Combination Intelligence
+          Menu Combination Analytics
         </h2>
 
         <p className="mt-1 max-w-xl text-sm leading-5 text-[var(--color-text-secondary)]">
@@ -62,7 +69,7 @@ export default function CombinationFilters({
                 event.target.value as MealSessionFilter
               )
             }
-            className="h-11 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm font-medium text-[var(--color-text)] outline-none transition-colors focus:border-[var(--color-primary)] focus:ring-2 focus:ring-[var(--color-primary)]/20 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            className={`${selectClass} w-full sm:w-auto`}
           >
             {MEAL_SESSION_FILTER_OPTIONS.map((option) => (
               <option key={option} value={option}>
@@ -87,7 +94,7 @@ export default function CombinationFilters({
             onChange={(event) =>
               onMonthsChange(Number(event.target.value) as HistoryMonths)
             }
-            className="h-11 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm font-medium text-[var(--color-text)] outline-none transition-colors focus:border-[var(--color-primary)] focus:ring-2 focus:ring-[var(--color-primary)]/20 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            className={`${selectClass} w-full sm:w-auto`}
           >
             {HISTORY_MONTH_OPTIONS.map((option) => (
               <option key={option} value={option}>

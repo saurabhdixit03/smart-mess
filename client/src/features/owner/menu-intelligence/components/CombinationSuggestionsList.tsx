@@ -8,6 +8,7 @@ import {
 import {
   formatMealSession,
   formatSuggestionCombinationName,
+  getSuggestionKey,
 } from "../utils";
 
 import type {
@@ -18,6 +19,12 @@ import type {
 type CombinationSuggestionsListProps = {
   suggestions: MenuCombinationSuggestion[];
   loading: boolean;
+
+  /**
+   * The identifier of the selected combination. It is null when no
+   * combination is selected, which shows the first one.
+   */
+  selectedSignature: string | null;
 };
 
 function getPriorityStyles(priority: SuggestionPriority): string {
@@ -59,9 +66,18 @@ function formatOriginalSlots(
   return `Originally served as ${sabjiOne} + ${sabjiTwo}`;
 }
 
+/**
+ * The AI recommendation of the selected combination.
+ *
+ * The owner selects the combination to read, in the same way the
+ * dish is selected for the dish intelligence. The session is part of
+ * the selection, because the same pair is a separate subject in the
+ * lunch and in the dinner session.
+ */
 export default function CombinationSuggestionsList({
   suggestions,
   loading,
+  selectedSignature,
 }: CombinationSuggestionsListProps) {
   if (loading) {
     return (
@@ -98,81 +114,94 @@ export default function CombinationSuggestionsList({
     );
   }
 
+  /*
+   * The selected combination is derived from the owner's choice and
+   * the available suggestions. A choice that no longer exists falls
+   * back to the first suggestion, so the state never has to be
+   * corrected from an effect.
+   */
+  const selected =
+    suggestions.find(
+      (suggestion) =>
+        getSuggestionKey(suggestion) === selectedSignature
+    ) ?? suggestions[0];
+
+  const originalSlots = formatOriginalSlots(selected);
+
   return (
-    <div className="space-y-3">
-      {suggestions.map((suggestion) => {
-        const originalSlots = formatOriginalSlots(suggestion);
-
-        return (
-          <article
-            key={`${suggestion.combinationSignature}-${suggestion.mealSession}`}
-            className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex min-w-0 items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary)]/10 text-[var(--color-primary)]">
-                  <Utensils size={18} aria-hidden="true" />
-                </div>
-
-                <div className="min-w-0">
-                  <h3 className="break-words text-sm font-semibold text-[var(--color-text)]">
-                    {formatSuggestionCombinationName(suggestion)}
-                  </h3>
-
-                  <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                    {formatMealSession(suggestion.mealSession)} session
-                    {" · "}
-                    {suggestion.periodStart} to{" "}
-                    {suggestion.periodEnd}
-                  </p>
-
-                  {originalSlots && (
-                    <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-                      {originalSlots}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <span
-                className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${getPriorityStyles(
-                  suggestion.priority
-                )}`}
-              >
-                {suggestion.priority} Priority
-              </span>
+    <div className="space-y-4">
+      <article className="rounded-xl border border-[var(--color-primary)]/20 bg-[var(--color-primary)]/[0.03] p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary)]/10 text-[var(--color-primary)]">
+              <Utensils size={18} aria-hidden="true" />
             </div>
 
-            <div className="mt-3">
-              <p className="text-xs font-medium text-[var(--color-text-secondary)]">
-                Observation
+            <div className="min-w-0">
+              {/*
+                The two dish names are the heading of the card, so
+                the combination a recommendation belongs to is
+                always visible without reading the observation.
+              */}
+              <h3 className="break-words text-base font-semibold tracking-tight text-[var(--color-text)]">
+                {formatSuggestionCombinationName(selected)}
+              </h3>
+
+              <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                AI Combination Recommendation
               </p>
 
-              <p className="mt-1 text-sm leading-6 text-[var(--color-text)]">
-                {suggestion.observation}
+              <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                {formatMealSession(selected.mealSession)} session
+                {" · "}
+                {selected.periodStart} to {selected.periodEnd}
               </p>
-            </div>
 
-            <div className="mt-3 rounded-lg border border-[var(--color-primary)]/20 bg-[var(--color-primary)]/[0.04] p-3">
-              <div className="flex items-center gap-2">
-                <ArrowUpRight
-                  size={17}
-                  className="text-[var(--color-primary)]"
-                  aria-hidden="true"
-                />
-
-                <p className="text-xs font-semibold text-[var(--color-primary)]">
-                  Recommendation
+              {originalSlots && (
+                <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                  {originalSlots}
                 </p>
-              </div>
-
-              <p className="mt-2 text-sm leading-6 text-[var(--color-text)]">
-                {suggestion.recommendation}
-              </p>
+              )}
             </div>
-          </article>
-        );
-      })}
+          </div>
+
+          <span
+            className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${getPriorityStyles(
+              selected.priority
+            )}`}
+          >
+            {selected.priority} Priority
+          </span>
+        </div>
+
+        <div className="mt-3">
+          <p className="text-xs font-medium text-[var(--color-text-secondary)]">
+            Observation
+          </p>
+
+          <p className="mt-1 text-sm leading-6 text-[var(--color-text)]">
+            {selected.observation}
+          </p>
+        </div>
+
+        <div className="mt-3 rounded-lg border border-[var(--color-primary)]/20 bg-[var(--color-surface)] p-3">
+          <div className="flex items-center gap-2">
+            <ArrowUpRight
+              size={17}
+              className="text-[var(--color-primary)]"
+              aria-hidden="true"
+            />
+
+            <p className="text-xs font-semibold text-[var(--color-primary)]">
+              Recommendation
+            </p>
+          </div>
+
+          <p className="mt-2 text-sm leading-6 text-[var(--color-text)]">
+            {selected.recommendation}
+          </p>
+        </div>
+      </article>
 
       <p className="flex items-center gap-2 text-xs leading-5 text-[var(--color-text-secondary)]">
         <Users size={14} aria-hidden="true" />

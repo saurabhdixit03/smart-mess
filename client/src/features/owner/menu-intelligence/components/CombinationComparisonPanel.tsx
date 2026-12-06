@@ -161,23 +161,23 @@ export default function CombinationComparisonPanel({
       : "the analysis period";
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       {comparison.map((entry) => {
         const Icon = getTrendIcon(entry.trend);
         const hasEvidence = hasTrendEvidence(entry.trend);
 
         return (
-          <article
+          <details
             key={`${entry.combinationSignature}-${entry.mealSession}`}
-            className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4"
+            className="group overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--color-surface-hover)]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-primary)]/30">
               <div className="min-w-0">
-                <h3 className="break-words text-sm font-semibold text-[var(--color-text)]">
+                <p className="break-words text-sm font-semibold text-[var(--color-text)]">
                   {formatComparisonCombinationName(entry)}
-                </h3>
+                </p>
 
-                <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
                   {formatMealSession(entry.mealSession)} session
                 </p>
               </div>
@@ -190,28 +190,30 @@ export default function CombinationComparisonPanel({
                 <Icon size={14} aria-hidden="true" />
                 {formatTrend(entry.trend)}
               </span>
+            </summary>
+
+            <div className="border-t border-[var(--color-border)] p-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <WindowSummary
+                  title="Current period"
+                  statistics={entry.currentPeriod}
+                />
+
+                <WindowSummary
+                  title="Previous period"
+                  statistics={entry.previousPeriod}
+                />
+              </div>
+
+              {!hasEvidence && (
+                <p className="mt-2 text-xs leading-5 text-[var(--color-text-secondary)]">
+                  One of the two periods has no derived ratings, so no
+                  trend is reported. A trend is never implied without
+                  evidence in both periods.
+                </p>
+              )}
             </div>
-
-            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <WindowSummary
-                title="Current period"
-                statistics={entry.currentPeriod}
-              />
-
-              <WindowSummary
-                title="Previous period"
-                statistics={entry.previousPeriod}
-              />
-            </div>
-
-            {!hasEvidence && (
-              <p className="mt-2 text-xs leading-5 text-[var(--color-text-secondary)]">
-                One of the two periods has no derived ratings, so no
-                trend is reported. A trend is never implied without
-                evidence in both periods.
-              </p>
-            )}
-          </article>
+          </details>
         );
       })}
 

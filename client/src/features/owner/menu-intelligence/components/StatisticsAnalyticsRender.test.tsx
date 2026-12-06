@@ -1,0 +1,180 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import AnalyticsSectionHeader from "./AnalyticsSectionHeader";
+import AnalyticsViewToggle from "./AnalyticsViewToggle";
+import CombinationAnalyticsCards from "./CombinationAnalyticsCards";
+import CombinationAnalyticsCharts from "./CombinationAnalyticsCharts";
+import CombinationClassificationSummary from "./CombinationClassificationSummary";
+
+import { TrendingUp } from "lucide-react";
+
+import type { MenuCombinationStatistics } from "../types";
+
+function buildEntry(
+  overrides: Partial<MenuCombinationStatistics>
+): MenuCombinationStatistics {
+  return {
+    combinationSignature: "LUNCH|11|12",
+    mealSession: "LUNCH",
+    sabjiOneDishId: 11,
+    sabjiOneDishName: "Matar Paneer",
+    sabjiTwoDishId: 12,
+    sabjiTwoDishName: "Bhindi Masala",
+    menuOccurrences: 7,
+    feedbackSubmissions: 29,
+    distinctCustomers: 8,
+    derivedRatingCount: 29,
+    derivedAverageRating: 3.810344827586207,
+    oneStarCount: 0,
+    twoStarCount: 0,
+    threeStarCount: 4,
+    fourStarCount: 19,
+    fiveStarCount: 6,
+    consistencyScore: 0.7260301968608499,
+    performanceClassification: "MIXED_OR_INCONCLUSIVE",
+    supportingDishVariations: [],
+    overallComments: [],
+    pairDishComments: [],
+    mealOptionBreakdown: [],
+    mealOptionAverageDifference: null,
+    ...overrides,
+  };
+}
+
+const statistics: MenuCombinationStatistics[] = [
+  buildEntry({}),
+  buildEntry({
+    combinationSignature: "DINNER|13|14",
+    mealSession: "DINNER",
+    sabjiOneDishName: "Aloo Gobi",
+    sabjiTwoDishName: "Cabbage Peas",
+    menuOccurrences: 5,
+    feedbackSubmissions: 14,
+    distinctCustomers: 7,
+    derivedRatingCount: 14,
+    derivedAverageRating: 4.5,
+    performanceClassification: "CONSISTENTLY_POPULAR",
+  }),
+];
+
+describe("statistics and analytics presentation", () => {
+  it("renders the shared section header", () => {
+    const markup = renderToStaticMarkup(
+      <AnalyticsSectionHeader
+        eyebrow="Combination Statistics"
+        title="Menu Combination Analytics"
+        description="How the two Sabji dishes performed together."
+        icon={<TrendingUp size={17} />}
+      />
+    );
+
+    expect(markup).toContain("Combination Statistics");
+    expect(markup).toContain("Menu Combination Analytics");
+    expect(markup).toContain(
+      "How the two Sabji dishes performed together."
+    );
+  });
+
+  it("renders the shared view switch", () => {
+    const cardMarkup = renderToStaticMarkup(
+      <AnalyticsViewToggle
+        view="cards"
+        onViewChange={() => undefined}
+      />
+    );
+
+    const chartMarkup = renderToStaticMarkup(
+      <AnalyticsViewToggle
+        view="charts"
+        onViewChange={() => undefined}
+      />
+    );
+
+    expect(cardMarkup).toContain("Chart View");
+    expect(chartMarkup).toContain("Card View");
+  });
+
+  it("renders one compact card per combination", () => {
+    const markup = renderToStaticMarkup(
+      <CombinationAnalyticsCards
+        statistics={statistics}
+        loading={false}
+      />
+    );
+
+    expect(markup).toContain("Matar Paneer");
+    expect(markup).toContain("Bhindi Masala");
+    expect(markup).toContain("Aloo Gobi");
+
+    expect(markup).toContain("Derived rating");
+    expect(markup).toContain("Servings");
+    expect(markup).toContain("Feedback");
+    expect(markup).toContain("Customers");
+    expect(markup).toContain("Consistency");
+
+    expect(markup).toContain("Mixed or inconclusive");
+    expect(markup).toContain("Consistently popular");
+
+    /*
+     * Two combinations produce two cards.
+     */
+    expect(
+      markup.match(/break-words text-sm font-semibold/g)
+    ).toHaveLength(2);
+  });
+
+  it("renders the chart view of the combinations", () => {
+    const markup = renderToStaticMarkup(
+      <CombinationAnalyticsCharts
+        statistics={statistics}
+        loading={false}
+      />
+    );
+
+    expect(markup).toContain("Classification split");
+    expect(markup).toContain("Derived rating distribution");
+    expect(markup).toContain("Derived rating by combination");
+
+    expect(markup).toContain("recharts-responsive-container");
+  });
+
+  it("renders the classification summary with the share", () => {
+    const markup = renderToStaticMarkup(
+      <CombinationClassificationSummary
+        counts={[
+          {
+            classification: "CONSISTENTLY_POPULAR",
+            count: 3,
+          },
+          {
+            classification: "CONSISTENTLY_POOR",
+            count: 1,
+          },
+        ]}
+        total={4}
+      />
+    );
+
+    expect(markup).toContain("Consistently popular");
+    expect(markup).toContain("Consistently poor");
+    expect(markup).toContain("75% of the combinations");
+    expect(markup).toContain("25% of the combinations");
+    expect(markup).toContain(
+      "Derived from the recorded ratings, not generated by AI."
+    );
+  });
+
+  it("shows an empty state without any statistics", () => {
+    const cardMarkup = renderToStaticMarkup(
+      <CombinationAnalyticsCards statistics={[]} loading={false} />
+    );
+
+    const chartMarkup = renderToStaticMarkup(
+      <CombinationAnalyticsCharts statistics={[]} loading={false} />
+    );
+
+    expect(cardMarkup).toContain("No combination statistics");
+    expect(chartMarkup).toContain("No combination statistics");
+  });
+});

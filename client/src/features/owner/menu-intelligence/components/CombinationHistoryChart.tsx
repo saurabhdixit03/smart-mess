@@ -1,3 +1,5 @@
+import { ChevronDown } from "lucide-react";
+
 import {
   Bar,
   BarChart,
@@ -30,6 +32,10 @@ const numberFormat = new Intl.NumberFormat("en-IN");
  * Each combination keeps its own month series, so the chart never
  * mixes the months of two different combinations and never invents a
  * month that the backend did not report.
+ *
+ * Every combination is collapsed by default, so the history view
+ * shows a short list instead of a chart for every combination. The
+ * charts of a combination stay fully available by expanding it.
  */
 export default function CombinationHistoryChart({
   history,
@@ -65,24 +71,40 @@ export default function CombinationHistoryChart({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2">
       {series.map((entry) => (
-        <div
+        <details
           key={`${entry.combinationSignature}-${entry.mealSession}`}
-          className="min-w-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5"
+          className="group overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]"
         >
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold text-[var(--color-text)]">
-              {entry.label}
-            </h3>
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--color-surface-hover)]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-primary)]/30">
+            <div className="min-w-0">
+              <h3 className="break-words text-sm font-semibold text-[var(--color-text)]">
+                {entry.label}
+              </h3>
 
-            <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-              Monthly servings, feedback submissions and derived rating.
-              Months without data are left blank.
-            </p>
-          </div>
+              <p className="mt-0.5 text-xs text-[var(--color-text-secondary)]">
+                {entry.points.length}{" "}
+                {entry.points.length === 1 ? "month" : "months"} with data
+              </p>
+            </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <ChevronDown
+              size={16}
+              aria-hidden="true"
+              className="shrink-0 text-[var(--color-text-secondary)] transition-transform duration-200 group-open:rotate-180"
+            />
+          </summary>
+
+          <div className="border-t border-[var(--color-border)] p-4 sm:p-5">
+            <div className="mb-4">
+              <p className="text-xs text-[var(--color-text-secondary)]">
+                Monthly servings, feedback submissions and derived
+                rating. Months without data are left blank.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="h-[240px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
@@ -200,8 +222,9 @@ export default function CombinationHistoryChart({
                 </LineChart>
               </ResponsiveContainer>
             </div>
+            </div>
           </div>
-        </div>
+        </details>
       ))}
 
       <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
