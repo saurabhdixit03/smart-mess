@@ -31,6 +31,7 @@ import com.smartmess.backend.service.EmailService;
                 "spring.ai.model.chat=google-genai",
                 "spring.jpa.hibernate.ddl-auto=none",
                 "spring.jpa.show-sql=false",
+                "spring.flyway.enabled=false",
 
                 "app.seed-demo-data=false",
                 "app.billing.automation.enabled=false",

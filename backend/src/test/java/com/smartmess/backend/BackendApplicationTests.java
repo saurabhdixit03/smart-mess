@@ -10,7 +10,8 @@ import com.smartmess.backend.service.EmailService;
         "app.seed-demo-data=false",
         "app.billing.automation.enabled=false",
         "app.mail.notifications.enabled=false",
-        "app.cashfree.enabled=false"
+        "app.cashfree.enabled=false",
+        "spring.flyway.enabled=false"
 })
 class BackendApplicationTests {
 
