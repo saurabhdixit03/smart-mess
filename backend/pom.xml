@@ -90,6 +90,17 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Flyway - schema migration. MySQL support requires flyway-mysql. -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+
         <!-- Lombok -->
         <dependency>
             <groupId>org.projectlombok</groupId>
