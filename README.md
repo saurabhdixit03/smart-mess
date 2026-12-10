@@ -580,7 +580,13 @@ The backend and frontend are hosted on Render, with MySQL hosted on Aiven. Front
 
 ### Schema management and deployment
 
-Production disables demo seeding and uses `spring.jpa.hibernate.ddl-auto=update`. The project does not use a migration framework, so Hibernate applies schema changes when the backend starts. Back up the database before deploying a release that changes the schema.
+Production disables demo seeding and uses Flyway as the schema owner. The production profile sets `spring.jpa.hibernate.ddl-auto=none`, so Hibernate performs no DDL there, and `spring.flyway.enabled=true`, so schema changes are applied by versioned migrations instead. The schema that existed before Flyway was adopted is recorded as baseline version `0`.
+
+Migration files live in `backend/src/main/resources/db/migration/` and are named `V<version>__<description>.sql`, for example `V1__create_appsumo_licensing_tables.sql`. Never edit a migration that has already been applied; add a new one instead, because Flyway validates applied checksums on startup.
+
+Local development is unchanged: it keeps `spring.jpa.hibernate.ddl-auto=update` and runs with `spring.flyway.enabled=false`, so no migration is ever applied to a developer's database.
+
+Back up the database before deploying a release that changes the schema. This is now mandatory rather than advisory, because MySQL DDL is not transactional: if a migration fails part-way, the statements that already ran stay applied and the schema history must be repaired before the next start.
 
 Menu Combination Intelligence adds the following schema objects. They were applied to the production database when pull request #76 was deployed on 2026-12-06, and the resulting schema was verified afterwards:
 
