@@ -24,9 +24,9 @@ separately (see [Future Migrations](#future-migrations)).
 | Local Hibernate `ddl-auto` | `update` | Preserves the existing local developer workflow unchanged. |
 | Local Flyway | disabled | Local schema management stays with Hibernate. No migration ever runs against a developer's working database. |
 | Production baseline version | `0` | The pre-Flyway schema is version 0. See [Baseline version must be explicit](#baseline-version-must-be-explicit). |
-| `baseline-on-migrate` | `true` | Allows Flyway to adopt the existing non-empty production schema on first run. Requires the history table to be absent. |
-| Pre-deploy remediation | **drop the empty `flyway_schema_history`** | Production already has an empty history table, which suppresses automatic baselining. The approved strategy is to drop that one empty table during the maintenance window and let Flyway recreate and baseline it. See [Production deployment runbook](#production-deployment-runbook). |
-| Application tables in production | **kept unchanged** | The 22 application tables and their schema are preserved. Only the empty `flyway_schema_history` table is dropped. |
+| `baseline-on-migrate` | `true` | Allows Flyway to adopt the existing non-empty production schema if the history table is ever absent. On the confirmed production state — where the table and a successful baseline row already exist — this setting is **inert**: Flyway skips the baseline branch entirely and never consults it. |
+| Pre-deploy remediation | **none required — the production baseline already exists** | Production already holds a valid, successful version-0 `BASELINE` row. There is nothing to remediate. The earlier drop-and-rebaseline design was built on the false premise that the history table was empty and is now obsolete. See [Production deployment runbook](#production-deployment-runbook) and [Obsolete procedure](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute). |
+| Application tables in production | **kept unchanged** | The 22 application tables and their schema are preserved, and the existing `flyway_schema_history` table and its baseline row are preserved too. This deployment changes no schema. |
 | Data-loss position | **data loss acceptable** | The owner has confirmed Smart Mess is not in production use, that existing application data may be lost, and that a fresh database is acceptable. A full schema-and-data backup with a restore test is therefore **not** a deployment blocker; a schema-only export and an Aiven snapshot are optional precautions. |
 | `clean-disabled` | `true` | `flyway clean` must never be able to drop production tables. This is also the Spring Boot default. |
 | `validate-on-migrate` | `true` | Detects changed checksums on already-applied migrations. Also the default. |
@@ -91,39 +91,44 @@ With a baseline at version `0`, `V1__...` resolves to `PENDING` and executes nor
   statement, so the baseline is atomic with respect to the table creation.
 - The baseline marker row has `type = BASELINE`, `version = 0`, `checksum = NULL`, `execution_time = 0`.
 
-### Correction: an existing empty history table prevents automatic baselining
+### Correction: an existing history table prevents automatic baselining
 
 The original version of this plan assumed that `baseline-on-migrate=true` alone would baseline the production
 schema. **That assumption is wrong**, and it was disproved against a real production schema export.
 
-The production database **already contains** a `flyway_schema_history` table, and it is **empty** (zero rows).
-When that table exists, Flyway never enters the baseline branch at all. From the Flyway 11.7.2 source:
+The production database **already contains** a `flyway_schema_history` table. When that table exists, Flyway
+never enters the baseline branch at all. From the Flyway 11.7.2 source:
 
 - `Flyway.java:214` — the entire baseline block is guarded by `if (!schemaHistory.exists())`. With the table
   present, the block is skipped and `baseline-on-migrate` is never consulted.
-- Flyway then reports `Current version of schema ...: << Empty Schema >>` and
-  `Schema ... is up to date. No migration necessary.` and exits successfully.
-- `DbBaseline.java:122-125` — even invoking `baseline()` manually throws:
-  *"Unable to baseline schema history table ... as it already exists, and is empty. Delete the schema history
-  table, and run baseline again."*
+- Flyway then reads the applied migrations from that table and reports the current schema version.
+- `DbBaseline.java:96-111` — even invoking `baseline()` manually compares the configured
+  `(baselineVersion, baselineDescription)` against the stored baseline marker and throws *"Unable to baseline
+  schema history table ... as it has already been baselined with (...)"* on a mismatch.
 - `DbRepair` does **not** help. It only removes failed migrations, deletes missing ones and aligns checksums.
   It never creates a baseline marker.
 
-The observed behaviour against a restored copy of the production schema was exactly this: the application
-started, Flyway reported the schema as up to date, and `flyway_schema_history` remained empty. No baseline
-record was written.
+**Confirmed production state.** When the production database was inspected for this rollout, the history table
+already held **exactly one successful version-0 `BASELINE` row** (`description` and `script` both
+`Existing production schema`, `installed_by` `avnadmin`, `success` 1), alongside the 22 intact application
+tables and no applied SQL migrations. **The production baseline was already present before this project
+inspected it — this project did not create it, and must not remove it.**
 
-**Consequence.** Deploying without reconciling that table would leave production with **no baseline marker**,
-while the application reported success. The next migration added later would then be applied to a schema
-Flyway believes to be empty, which is precisely the failure the baseline exists to prevent.
+**Consequence for this rollout.** With a valid baseline in place, Flyway's startup path skips the baseline
+branch entirely, validates the existing marker and reports that the schema is up to date. **No schema change
+is required and none is performed.** The deployment procedure is therefore a verification-and-deploy
+procedure, not a remediation — see [Production deployment runbook](#production-deployment-runbook).
 
-**The approved remediation is to drop the empty history table and let Flyway recreate and baseline it.** See
-[Production deployment runbook](#production-deployment-runbook).
+**The earlier remediation is obsolete.** An earlier revision of this plan proposed dropping the history table
+so that Flyway would recreate and baseline it. That remedy was designed for an *empty* history table; the
+production table is not empty, so the remedy was unnecessary and would have been destructive. It is retained
+only as a non-executable historical record — see
+[Obsolete procedure](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute).
 
 The existing table's *structure* is not a problem. A column-by-column comparison of the production
 `flyway_schema_history` against the one Flyway 11.7.2 creates showed they are identical: the same ten
 columns, the same `PRIMARY KEY (installed_rank)`, the same `flyway_schema_history_s_idx` key on `success`, and
-the same engine and collation. Only the table's emptiness prevents the baseline.
+the same engine and collation.
 
 ### The baseline row is the anchor, not a V1 file
 
@@ -132,10 +137,13 @@ synthetic `BASELINE`-type row; a separate empty `V1` file would add a second, mi
 schema was created by a migration that did nothing.
 
 The human-readable explanation of the hand-off belongs in `spring.flyway.baseline-description`, which is
-written into the `description` column of the `BASELINE` row.
+written into the `description` column of a **newly created** `BASELINE` row. It is **not** compared against an
+existing baseline row on a normal migrate, so on the current production state it is inert — it only becomes
+relevant if the history table is ever absent and a fresh baseline is created.
 
 Flyway abbreviates that description to the column width (50 characters). Keep the description at or below
-50 characters so it is not silently truncated.
+50 characters so it is not silently truncated. `Existing production schema` is 28 characters and matches the
+value already stored in production.
 
 ### MySQL DDL is not transactional
 
@@ -154,8 +162,8 @@ Practical consequences:
 - Keep each migration small and individually verifiable.
 - Never bundle multiple risky DDL operations into one migration.
 - Take a fresh schema export before applying any **real SQL migration** to production. This matters for
-  future migrations that change application tables; it does not apply to the one-time baseline operation,
-  which touches only Flyway's own empty metadata table.
+  future migrations that change application tables; it does not apply to this deployment, which applies no
+  migration and changes no schema.
 - Never use `flyway clean` as a recovery mechanism — it drops every object in the schema, including all
   application tables and their data.
 
@@ -362,7 +370,7 @@ spring.flyway.baseline-on-migrate=true
 # Explicit: the pre-Flyway schema is version 0. The Spring Boot default is 1,
 # which would mark a V1 migration as BASELINE_IGNORED and skip it.
 spring.flyway.baseline-version=0
-spring.flyway.baseline-description=pre-flyway schema (Hibernate ddl-auto=update)
+spring.flyway.baseline-description=Existing production schema
 spring.flyway.clean-disabled=true
 spring.flyway.validate-on-migrate=true
 spring.flyway.out-of-order=false
@@ -385,8 +393,8 @@ The existing `spring.jpa.hibernate.ddl-auto=update` on line 16 is **left unchang
 
 ### Notes
 
-- The `baseline-description` is 46 characters, which keeps it within the 50 character column width so
-  Flyway does not truncate it.
+- The `baseline-description` is 28 characters, which keeps it within the 50 character column width so
+  Flyway does not truncate it. It matches the `description` already stored in the production baseline row.
 - `clean-disabled`, `validate-on-migrate` and `out-of-order` already match the Spring Boot defaults. They are
   stated explicitly so that the intent is visible to a reviewer and to an operator reading the file.
 - `spring.flyway.locations` is also the Flyway default. It is stated explicitly to document the expected
@@ -589,9 +597,9 @@ Replace it with text that states:
   `V<version>__<description>.sql`.
 - Local development keeps `spring.jpa.hibernate.ddl-auto=update` with Flyway disabled.
 - The backup instruction in the README applies to **future releases that apply real SQL migrations**, and
-  becomes mandatory then because MySQL DDL is not transactional. It does **not** gate the one-time
-  drop-and-rebaseline baseline operation, for which a schema-only export and an Aiven snapshot are optional
-  precautions — see [Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
+  becomes mandatory then because MySQL DDL is not transactional. It does **not** gate this deployment, which
+  performs no schema change; a schema-only export and an Aiven snapshot remain optional precautions — see
+  [Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
 - The existing per-release schema notes for Menu Combination Intelligence remain as the operational record of
   what that release applied.
 
@@ -715,13 +723,21 @@ java -jar target/backend-0.0.1-SNAPSHOT.jar
 
 | Expected log line | Meaning |
 | --- | --- |
-| `Successfully baselined schema with version: 0` | The baseline happened at version 0. |
-| `Creating Schema History table "..."."flyway_schema_history" with baseline ...` | The history table and the baseline marker were created together. |
-| `Schema "..." is up to date. No migration necessary.` | On the **second** start, the baseline is a no-op. |
-| Expected, and **not** a failure: `Flyway upgrade recommended: MySQL 8.4.11 is newer than this version of Flyway ...` | Flyway 11.7.2 logs this warning because MySQL 8.4.11 is above its tested ceiling of MySQL 8.1. The warning path only logs, so it does **not** prevent baseline execution, and it must not be treated as a failed run. See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411). |
-| Must **not** appear: `Found non-empty schema(s) ... but no schema history table` | `baseline-on-migrate` did not fire. |
+| `Current version of schema defaultdb: 0` | Flyway read the existing version-0 baseline from the history table. |
+| `Successfully validated 1 migration (execution time ...)` | The applied baseline marker passed validation. A `BASELINE` marker is a **synthetic** migration type, so Flyway does not expect a matching file on disk. |
+| `Schema "defaultdb" is up to date. No migration necessary.` | No migration was pending. This is the expected steady-state line. |
+| Expected, and **not** a failure: `Flyway upgrade recommended: MySQL 8.4.11 is newer than this version of Flyway ...` | Flyway 11.7.2 logs this warning because MySQL 8.4.11 is above its tested ceiling of MySQL 8.1. The warning path only logs, so it does **not** prevent Flyway from starting or validating, and it must not be treated as a failed run. See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411). |
+| Must **not** appear: `Successfully baselined schema with version: 0` | The history table already exists, so Flyway skips the entire baseline branch. A baseline message would mean the history table was absent — the opposite of the confirmed production state. |
+| Must **not** appear: `Creating Schema History table ...` | The history table already exists; Flyway did not create it. |
+| Must **not** appear: `Detected applied migration not resolved locally` | A `BASELINE` marker is synthetic and exempt from this check. This message would mean a real `type = 'SQL'` row is involved. |
 | Must **not** appear: `Detected resolved migration not applied to database` | No stray migration file is present. |
 | Must **not** appear: `Schema-validation: wrong column type encountered` | Confirms `ddl-auto=none` is in effect, not `validate`. |
+
+> **Note on the disposable-database test.** This stage restores a copy of the production schema into a scratch
+> database and runs the application against it. Because the restored copy already contains the `flyway_schema_history`
+> table and its baseline row, the run reproduces the **production** path: validation and "up to date", with **no**
+> baseline creation. The `Successfully baselined schema with version: 0` assertions that applied to the earlier
+> drop-and-rebaseline design no longer describe this test and must not be used as pass criteria.
 
 ### 6.7 Database assertions
 
@@ -731,6 +747,8 @@ SELECT installed_rank, version, description, type, script, checksum, success
   FROM smart_mess_baseline_test.flyway_schema_history;
 
 -- EXPECT: installed_rank = 1, version = '0', type = 'BASELINE',
+--         description = 'Existing production schema',
+--         script = 'Existing production schema',
 --         checksum = NULL, success = 1
 
 -- No migration was applied
@@ -855,10 +873,10 @@ The report after Stage 7 should cover:
 3. **The `flyway_schema_history` contents**, quoted from the verification database.
 4. **Production deployment steps**, following the
    [production deployment runbook](#production-deployment-runbook): the single-instance maintenance deploy,
-   the optional precautions, the guarded drop of the empty history table, and the post-deploy manual workflow
-   checks.
-5. **Rollback plan**, which is straightforward because the only production change is one added table:
-   revert to the previous image, and optionally `DROP TABLE flyway_schema_history`.
+   the optional precautions, the read-only verification of the existing baseline, and the post-deploy manual
+   workflow checks. **No schema change is performed.**
+5. **Rollback plan**, which is straightforward because the deployment changes nothing in the database:
+   revert to the previous image. The existing baseline row is preserved.
 6. **Outstanding items**, namely the `ddl-auto=validate` follow-up, the Flyway/MySQL version ceiling, the
    `GEMINI_API_KEY` integration-test credential issue, the mandatory `FRONTEND_URL` production configuration,
    and the future licensing migration. The Brevo startup requirement has been resolved and is no longer
@@ -873,12 +891,30 @@ results, then wait for a decision.
 
 ## Production deployment runbook
 
-This runbook is the executable procedure for the **approved drop-and-rebaseline** strategy. It is written to
-be followed by an operator during an explicitly approved maintenance window.
+This runbook is the executable procedure for deploying the Flyway-enabled application against the
+**existing production baseline**. It is written to be followed by an operator during an explicitly approved
+maintenance window.
 
-**Scope of the change.** The only production schema object this procedure touches is the **empty**
-`flyway_schema_history` table. The 22 existing application tables and all of their data, structure, indexes,
-foreign keys and `ENUM` definitions are left untouched. The database itself is never dropped or recreated.
+**Scope of the change — there is no schema change.** The production database already contains a correct,
+successful Flyway baseline. This procedure **reads** the database and **deploys the application**. It does not
+create, alter or drop any table. The 22 existing application tables and all of their data, structure, indexes,
+foreign keys and `ENUM` definitions are untouched, and the existing `flyway_schema_history` table and its
+baseline row are **preserved exactly as they are**.
+
+> ### ⚠️ The existing baseline must be preserved
+>
+> **The production `flyway_schema_history` table contains exactly one successful version-0 `BASELINE` row,
+> and that row is the only record that the 22 application tables are managed by Flyway.**
+>
+> **Do not drop it. Do not truncate it. Do not delete or modify the baseline row. Do not run `flyway repair`
+> against it.** A `DROP TABLE` would destroy the schema-management metadata and return the database to the
+> "non-empty schema with no history table" state, which is precisely the failure this rollout exists to
+> resolve.
+>
+> The earlier version of this plan described a *drop-and-rebaseline* procedure. That procedure is **obsolete
+> and non-executable**: the production database was already inspected and **already had a valid baseline in
+> place** when it was inspected. This project did **not** execute that procedure against production. See
+> [Obsolete procedure — drop-and-rebaseline (historical, do not execute)](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute).
 
 **Owner-confirmed data-loss position.** The owner of Smart Mess has explicitly confirmed that:
 
@@ -886,27 +922,9 @@ foreign keys and `ENUM` definitions are left untouched. The database itself is n
 - Existing application **data may be lost**.
 - Starting from a **fresh database** would be acceptable.
 
-The chosen strategy is nevertheless the conservative one: **preserve the existing 22 application tables and
-their schema**, drop **only** the empty `flyway_schema_history` table, and let Flyway recreate and baseline
-it at version 0. The database is never dropped and the 22 application tables are never dropped. Because data
-loss is acceptable, a full schema-and-data backup with a restore test is **not** a mandatory blocker for this
-operation — see [Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
-
-> ### ⚠️ Authorization warning
->
-> **The `DROP TABLE flyway_schema_history;` statement in step 5 is a destructive operation against a
-> production database.**
->
-> It must be executed **only** after all of the following are true:
->
-> 1. The operator has **explicit, written production authorization** for this specific change.
-> 2. Steps 1–4 (pre-deployment checks, optional precautions, and the read-only inspection) have all been
->    completed and reviewed.
-> 3. The verification queries in step 4 have confirmed the table **exists** and is **empty**.
->
-> If any of these preconditions is unmet, **stop**. Do not run the `DROP`. Do not proceed past step 4.
->
-> This document does **not** authorize the change. It describes a change that a human must authorize separately.
+Because this deployment performs **no schema change at all**, the data-loss position is not exercised. A
+schema-only export remains a cheap, optional precaution before the deploy — see
+[Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
 
 ### Step 1 — Pre-deployment checks
 
@@ -914,12 +932,12 @@ All checks must pass before the maintenance window is entered. If any check fail
 
 | # | Check | How | Expected |
 |---|-------|-----|----------|
-| 1 | Branch is ready and pushed | `git log --oneline -1 origin/feature/flyway-schema-migration` | `b014925 docs: document Flyway schema management setup` (or a descendant) |
+| 1 | Branch is ready and pushed | `git log --oneline -1 origin/feature/flyway-schema-migration` | `9412de0 docs: finalize Flyway compatibility guidance` (or a descendant) |
 | 2 | Production profile activation is confirmed | Inspect the Render service environment for `SPRING_PROFILES_ACTIVE=prod` | Value is exactly `prod`. **Previously confirmed in Render, but not rechecked during the documentation work — recheck it now.** This cannot be verified from the repository. |
 | 3 | Production Flyway config is correct | `backend/src/main/resources/application-prod.properties` | `spring.flyway.enabled=true`, `baseline-on-migrate=true`, `baseline-version=0`, `clean-disabled=true`, `validate-on-migrate=true`, `out-of-order=false`, and `spring.jpa.hibernate.ddl-auto=none` |
 | 4 | Local Flyway remains disabled | `backend/src/main/resources/application.properties` | `spring.flyway.enabled=false` and `spring.jpa.hibernate.ddl-auto=update` |
 | 5 | No SQL migration is present yet | `ls backend/src/main/resources/db/migration/` | Only `.gitkeep`. **No `.sql` file.** The baseline must be a no-op migration-wise. |
-| 6 | Aiven MySQL privileges are sufficient | Confirm the application user can `CREATE TABLE` and `DROP TABLE` in the target schema | `CREATE` and `DROP` both granted. **Previously confirmed for `avnadmin`, but not rechecked during the documentation work — recheck the grants now.** If `DROP` is not granted, the approved remediation cannot be executed and the deployment must be rescheduled. |
+| 6 | Aiven MySQL privileges are sufficient | Inspect the grants for the application user in the target schema | `CREATE` and `ALTER` granted, plus the routine DDL privileges a migration needs (`INDEX`, `REFERENCES`). **`DROP` is not required for this deployment**, which performs no schema change; it is required only by a future migration that drops an object. **Previously confirmed for `avnadmin`, but not rechecked during the documentation work — recheck the grants now.** |
 | 7 | Single instance is achievable | Render service instance count | Scaled to **1** instance for the window |
 | 8 | **`FRONTEND_URL` is set to the real deployed frontend URL** | Inspect the Render service environment for `FRONTEND_URL` | **Mandatory.** A real `https://` origin for the deployed frontend. **Not** `http://localhost:5173`, **not** a placeholder, **not** empty. An unset value fails application startup with an unresolved-placeholder error. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). |
 | 9 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged. Flyway 11.7.2 warns against MySQL 8.4.11 because 8.4.11 is above its tested ceiling. **Expected, non-fatal, and not a deployment failure.** |
@@ -927,19 +945,23 @@ All checks must pass before the maintenance window is entered. If any check fail
 | 11 | *Optional:* Aiven snapshot taken | Aiven console | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
 | 12 | *Optional:* `BREVO_API_KEY` set | Inspect the Render service environment | **Not required.** The application starts without it and email delivery is simply unavailable. Set a valid key if email should work. See [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). |
 
-### Step 2 — Record the pre-change state
+### Step 2 — Record the pre-deploy state
 
-Capture the current state so the post-deploy verification has a baseline to compare against.
+Capture the current state so the post-deploy verification has a reference to compare against.
 
 ```sql
--- Record the exact list of tables that exist before the change.
+-- Record the exact list of tables that exist before the deploy.
 SELECT table_name, table_rows
   FROM information_schema.tables
  WHERE table_schema = DATABASE()
  ORDER BY table_name;
 
--- Confirm the history table's current existence and emptiness.
-SHOW TABLES LIKE 'flyway_schema_history';
+-- Confirm the history table exists and record its contents. This MUST show
+-- exactly one successful version-0 BASELINE row.
+SELECT installed_rank, version, description, type, script, checksum, installed_by, installed_on,
+       execution_time, success
+  FROM flyway_schema_history
+ ORDER BY installed_rank;
 
 -- Record the row count of every application table.
 SELECT 'mess_owners' AS t, COUNT(*) AS c FROM mess_owners
@@ -953,14 +975,13 @@ SHOW CREATE TABLE menu_intelligence_analysis_runs;
 SHOW CREATE TABLE mess_settings;
 ```
 
-Save this output outside the repository. It is the reference for step 9's structural comparison.
+Save this output outside the repository. It is the reference for step 8's structural comparison.
 
 ### Step 3 — Recommended precautions (optional)
 
-**Neither of the precautions in this step is a deployment blocker.** The owner has confirmed that Smart Mess
-is not in production use, that existing application data may be lost, and that starting from a fresh database
-would be acceptable. The operation in step 5 drops only an **empty** metadata table and does not touch the 22
-application tables, so there is no application data at risk from the procedure itself.
+**Neither of the precautions in this step is a deployment blocker.** This deployment performs **no schema
+change**: it starts the application against an already-baselined database. The 22 application tables and the
+`flyway_schema_history` table are all read-only participants.
 
 Taking a precaution is still cheap insurance against an unforeseen outcome, and it costs minutes. It is
 recommended, not required.
@@ -1010,129 +1031,88 @@ Proceeding without either precaution is acceptable under the owner's confirmed d
 case the recovery path if the procedure goes wrong is to recreate the schema from scratch — which the owner
 has confirmed is acceptable — or to restore from a snapshot taken at some later point.
 
-> **The operator may proceed to step 4 once the pre-deployment checks in step 1 have passed and the
-> authorization in the warning block above is in place.**
+> **The operator may proceed to step 4 once the pre-deployment checks in step 1 have passed.**
 
-### Step 4 — Inspect the existing history table (read-only)
+### Step 4 — Verify the existing baseline (read-only)
 
-Run these **read-only** queries. They do not modify anything and may be run as often as needed.
+**This step reads the database. It does not modify anything.** Run these queries as often as needed.
 
 ```sql
 -- Does the history table exist?
 SHOW TABLES LIKE 'flyway_schema_history';
 
--- How many rows does it contain? This MUST be 0.
-SELECT COUNT(*) AS rows_in_history FROM flyway_schema_history;
-
--- Full contents, if any. This MUST return no rows.
+-- Full contents. This MUST return exactly one successful version-0 BASELINE row.
 SELECT installed_rank, version, description, type, script, checksum, installed_by, installed_on,
        execution_time, success
   FROM flyway_schema_history
  ORDER BY installed_rank;
 
--- Column structure of the existing table, for comparison against what Flyway will recreate.
-SHOW CREATE TABLE flyway_schema_history;
+-- Row count. This MUST be 1.
+SELECT COUNT(*) AS rows_in_history FROM flyway_schema_history;
+
+-- No SQL migration may have been applied yet. This MUST be 0.
+SELECT COUNT(*) AS sql_migrations_applied
+  FROM flyway_schema_history
+ WHERE type = 'SQL';
+
+-- No failed entries may exist. This MUST be 0.
+SELECT COUNT(*) AS failed_rows
+  FROM flyway_schema_history
+ WHERE success = 0;
 ```
 
-**Decision gate.** The drop in step 5 is only valid when **both** of the following hold:
+**Decision gate.** The deploy in step 5 may proceed when **all** of the following hold:
 
-- `SHOW TABLES LIKE 'flyway_schema_history';` returns one row (the table exists), **and**
-- `SELECT COUNT(*) ... FROM flyway_schema_history;` returns `0` (the table is empty).
+- `SHOW TABLES LIKE 'flyway_schema_history';` returns one row — the table **exists**.
+- `SELECT COUNT(*) ... FROM flyway_schema_history;` returns `1` — exactly one row.
+- That row has `type = 'BASELINE'`, `version = '0'`, `description = 'Existing production schema'`,
+  `script = 'Existing production schema'`, `success = 1`, and `checksum = NULL`.
+- The `type = 'SQL'` count is `0` and the `success = 0` count is `0`.
 
 | Observed | Action |
 |----------|--------|
-| Table does not exist | **Do not run the drop.** The database is already in the desired pre-baseline state. Skip to step 6 and let Flyway baseline on first startup. |
-| Table exists and is empty | Proceed to step 5. |
-| Table exists and has rows | **Stop.** Do not drop. A non-empty history table means migrations were already applied and the whole remediation premise is wrong. Escalate and re-plan. |
-| The `SELECT COUNT(*)` fails because the table does not exist | Treat as "table does not exist" (the row above). |
+| **Table exists with exactly one successful version-0 `BASELINE` row** | **This is the confirmed production state. Proceed to step 5 and deploy.** |
+| Table exists with one `BASELINE` row whose `version` is not `0` | **Stop.** `baseline-version=0` in `application-prod.properties` no longer matches the stored baseline. Reconcile the configuration with the stored version before deploying — a mismatch here decides whether a future V1 runs. |
+| Table exists with one `BASELINE` row whose `success` is `0` | **Stop.** A failed baseline marker will fail startup validation. Do **not** run `flyway repair` to "fix" it; escalate and re-plan. |
+| Table exists with additional `type = 'SQL'` rows | **Stop.** A migration has already been applied, which contradicts the assumption that no migration exists yet. Review what was applied before deploying a new image. |
+| Table does not exist | **Stop and re-plan.** The confirmed production state says it exists. If it is genuinely absent, `baseline-on-migrate=true` would create it on startup and baseline at version 0 — but the premise of this runbook is wrong, so verify the connection target first. |
+| Table exists and is empty | **Stop and re-plan.** An empty history table causes Flyway to fail with `Unable to baseline schema history table ... as it already exists, and is empty`. This is the state the obsolete drop-and-rebaseline procedure addressed; see [Obsolete procedure](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute). |
 
-### Step 5 — Drop ONLY the empty history table
-
-> **⚠️ This step executes a `DROP TABLE` against the production database. Do not run it without the explicit
-> production authorization described at the top of this runbook, and without the step 4 checks confirming the
-> table exists and contains zero rows.**
-
-Run **only** this statement. It drops one table and nothing else.
-
-```sql
-DROP TABLE `flyway_schema_history`;
-```
-
-> **The 22 application tables must never be dropped as part of this plan.** Do not run `DROP TABLE` against any
-> application table, and do not run `DROP DATABASE` or `DROP SCHEMA`. The chosen strategy preserves the
-> existing application tables and their schema; only Flyway's own empty metadata table is removed.
->
-> The owner's confirmation that data loss is acceptable does **not** extend the scope of this operation. It
-> relaxes the backup precaution (step 3) — it does not authorise dropping the application tables, and it does
-> not change the baseline strategy.
-
-> **⚠️ Important: `IF EXISTS` is NOT an emptiness guard.**
->
-> `DROP TABLE IF EXISTS` only suppresses the *"table not found"* error. **It drops the table regardless of how
-> many rows it contains.** It does **not** protect a non-empty history table.
->
-> There is no single SQL statement that drops a table *only if it is empty*. The emptiness check in step 4 is
-> therefore the **only** safeguard, and it must be performed by a human immediately before the drop, within
-> the same session.
->
-> MySQL has no `DROP TABLE ... IF EMPTY` clause, and a conditional drop would require a stored procedure with
-> dynamic SQL, which introduces its own risk and is deliberately **not** recommended here. The two-step
-> verify-then-drop is intentional: the operator must read the `COUNT(*) = 0` result with their own eyes before
-> issuing the `DROP`.
-
-If the table was already removed (for example, step 5 is being re-run after a failed deploy), `IF EXISTS`
-avoids an error message. It does **not** make the statement safe against a populated history table.
-
-```sql
--- Only to be used when step 4 has already confirmed COUNT(*) = 0 in this same session.
--- The IF EXISTS clause suppresses the "table not found" error ONLY.
-DROP TABLE IF EXISTS `flyway_schema_history`;
-```
-
-**Confirm the drop immediately afterwards:**
-
-```sql
-SHOW TABLES LIKE 'flyway_schema_history';   -- MUST now return zero rows
-```
-
-The 22 application tables must be untouched. Confirm the table count is unchanged apart from the history table:
-
-```sql
-SELECT COUNT(*) AS application_tables
-  FROM information_schema.tables
- WHERE table_schema = DATABASE()
-   AND table_name NOT LIKE 'flyway%';
--- expect 22
-```
-
-### Step 6 — Deploy the Flyway-enabled application
+### Step 5 — Deploy the Flyway-enabled application
 
 1. **Confirm the target commit.** The deployed image must be built from
-   `feature/flyway-schema-migration` at `b014925` or a descendant that contains it.
+   `feature/flyway-schema-migration` at `9412de0` or a descendant that contains it.
 2. **Confirm one instance is running.** No two instances may run Flyway concurrently. Flyway serializes
-   migrations through a schema-history lock and a MySQL advisory lock, but a one-shot baseline is simplest and
+   migrations through a schema-history lock and a MySQL advisory lock, but a single instance is simplest and
    safest without concurrency.
 3. **Trigger the deploy** from Render and watch the logs.
 4. **Watch for these log lines**, in this order:
 
    ```
-   Flyway: Successfully baselined schema with version: 0
-   Flyway: Schema "defaultdb" is up to date. No migration necessary.
-   ```
-   or, when no SQL migration exists yet,
-   ```
    Flyway: Schema "defaultdb" is up to date. No migration necessary.
    ```
 
-   The baseline message appears **only** if the history table was absent at startup — which is exactly the
-   state step 5 creates.
-5. **A startup failure after the baseline is safe.** Flyway performs the baseline before Hibernate starts, and
-   Hibernate runs with `ddl-auto=none`, so no existing table is touched by a failed boot.
-6. **The application must also start successfully.** The baseline alone is not sufficient — the service must
-   reach "Started BackendApplication". A missing `FRONTEND_URL` fails startup *after* the baseline has already
-   succeeded, leaving the service down while the database work succeeded. That is the same misleading
-   situation the removed Brevo requirement used to cause, so confirm the startup completed, not just that the
-   baseline was logged.
+   This is the **only** expected Flyway migration line. The baseline message
+   (`Successfully baselined schema with version: 0`) **must not appear**, because the history table already
+   exists: Flyway 11.7.2 guards the entire baseline branch with `if (!schemaHistory.exists())`, so the
+   baseline block is skipped and `baseline-on-migrate=true` is never consulted.
+
+   Two other lines confirm the mechanism:
+
+   ```
+   Flyway: Current version of schema defaultdb: 0
+   Flyway: Successfully validated 1 migration (execution time ...)
+   ```
+
+   The first shows Flyway read the existing version-0 baseline; the second shows the applied baseline passed
+   validation. A `BASELINE` marker is a **synthetic** migration type, so Flyway does not expect a matching
+   file on disk and does not report *"Detected applied migration not resolved locally"*.
+5. **A startup failure is safe.** Flyway validates before Hibernate starts, and Hibernate runs with
+   `ddl-auto=none`, so no existing table is touched by a failed boot. The baseline row is also left untouched.
+6. **The application must start successfully.** Reaching "Started BackendApplication" is a separate criterion
+   from the Flyway lines. A missing `FRONTEND_URL` fails startup with an unresolved-placeholder error while
+   the Flyway lines have already been logged, leaving the service down. Confirm the startup completed, not
+   just that Flyway was happy.
 
 > ### ⚠️ Expected warning: the MySQL 8.4.11 compatibility notice
 >
@@ -1145,22 +1125,23 @@ SELECT COUNT(*) AS application_tables
 >
 > **This warning is expected. Do not treat it as a deployment failure, and do not roll back because of it.**
 >
-> The warning path only logs. It cannot prevent Flyway from starting or from executing the baseline. MySQL
-> 8.4.11 is above the version ceiling Flyway 11.7.2 has tested, which is why the notice appears — but the
-> baseline was verified end-to-end against a restored copy of the real 8.4.11 production schema.
+> The warning path only logs. It cannot prevent Flyway from starting, from validating the existing baseline,
+> or from applying a future migration. MySQL 8.4.11 is above the version ceiling Flyway 11.7.2 has tested,
+> which is why the notice appears.
 >
 > **The actual success criteria for this deploy are:**
 >
-> 1. `Successfully baselined schema with version: 0`
+> 1. `Schema "defaultdb" is up to date. No migration necessary.`
 > 2. `Started BackendApplication`
-> 3. Exactly one successful baseline row in `flyway_schema_history`, verified in
->    [step 7](#step-7-verify-the-version-0-baseline-record) and [step 8](#step-8-verify-that-no-sql-migration-ran).
+> 3. Exactly one successful baseline row in `flyway_schema_history`, unchanged from the pre-deploy
+>    capture, verified in [step 6](#step-6-verify-the-baseline-record-is-unchanged) and
+>    [step 7](#step-7-verify-that-no-sql-migration-ran).
 >
 > The absence of warnings is **not** a success criterion. See
 > [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) for the full assessment
 > and the decision to retain Flyway 11.7.2 for this deployment.
 
-### Step 7 — Verify the version-0 baseline record
+### Step 6 — Verify the baseline record is unchanged
 
 ```sql
 SELECT installed_rank, version, description, type, script, checksum, installed_by, installed_on,
@@ -1169,17 +1150,18 @@ SELECT installed_rank, version, description, type, script, checksum, installed_b
  ORDER BY installed_rank;
 ```
 
-**Expected — exactly one row:**
+**Expected — exactly one row, identical to the pre-deploy capture in step 2:**
 
 | Column | Expected value | Provenance |
 |--------|----------------|------------|
-| `installed_rank` | `1` | Observed in the disposable-database baseline test. |
-| `version` | `0` | Set by `spring.flyway.baseline-version=0` in `application-prod.properties`. Observed in the disposable-database baseline test. |
-| `description` | `pre-flyway schema` | Set by `spring.flyway.baseline-description=pre-flyway schema` in `application-prod.properties`. Observed verbatim in the disposable-database baseline test. |
-| `type` | `BASELINE` | Observed in the disposable-database baseline test. |
-| `script` | `NULL` | Observed in the disposable-database baseline test. A baseline marker is synthetic — it has no script file, so `script` is `NULL`. |
-| `checksum` | `NULL` | Observed in the disposable-database baseline test. A baseline marker is synthetic, so it has no checksum. |
-| `success` | `1` | Observed in the disposable-database baseline test. |
+| `installed_rank` | `1` | Confirmed by inspection of the live production database. |
+| `version` | `0` | Confirmed by inspection. Matches `spring.flyway.baseline-version=0` in `application-prod.properties`. |
+| `description` | `Existing production schema` | Confirmed by inspection. Matches `spring.flyway.baseline-description=Existing production schema` in `application-prod.properties`. |
+| `type` | `BASELINE` | Confirmed by inspection. |
+| `script` | `Existing production schema` | Confirmed by inspection. A baseline marker is synthetic and has no script file, so this column carries a descriptive label rather than a filename. |
+| `checksum` | `NULL` | A baseline marker is synthetic, so it has no checksum. |
+| `installed_by` | `avnadmin` | Confirmed by inspection — the Aiven user that owns the schema. |
+| `success` | `1` | Confirmed by inspection. |
 
 Row count must be exactly `1`:
 
@@ -1199,11 +1181,11 @@ SELECT COUNT(*) AS total_rows FROM flyway_schema_history;   -- expect 1
 > - zero rows with `type = 'SQL'`,
 > - zero rows with `success = 0`.
 >
-> `description` and `script` are informational for the purposes of the go/no-go decision, but a `description`
-> other than `pre-flyway schema` is a strong signal that `application-prod.properties` was not the source of
+> `description` and `script` are informational for the go/no-go decision, but a `description` other than
+> `Existing production schema` is a strong signal that `application-prod.properties` was not the source of
 > the configuration.
 
-### Step 8 — Verify that no SQL migration ran
+### Step 7 — Verify that no SQL migration ran
 
 ```sql
 -- No SQL migration may have been applied. This MUST be 0.
@@ -1222,7 +1204,7 @@ SELECT COUNT(*) AS failed_rows
  WHERE success = 0;
 ```
 
-Additionally, confirm the 22 application tables are structurally identical to the pre-change capture from
+Additionally, confirm the 22 application tables are structurally identical to the pre-deploy capture from
 step 2. Re-run the same `SHOW CREATE TABLE` statements and diff them against the saved output:
 
 ```sql
@@ -1232,7 +1214,7 @@ SHOW CREATE TABLE mess_settings;
 
 The `ENUM` status columns and `analysis_period_days` must be intact and byte-identical to the step 2 capture.
 
-### Step 9 — Verify data integrity and run the manual workflow checks
+### Step 8 — Verify data integrity and run the manual workflow checks
 
 1. **Row counts.** Re-run the step 2 row-count query. Every application table must have the same count as
    before, except `mess_settings`, which may gain one row per mess that lacked a configuration — this is
@@ -1246,42 +1228,41 @@ The `ENUM` status columns and `analysis_period_days` must be intact and byte-ide
    - Generate a bill and record a payment.
    - Menu Insights statistics and AI views render.
 
-### Step 10 — Restore normal scaling
+### Step 9 — Restore normal scaling
 
 Scale the backend back to its normal instance count and confirm a subsequent deploy is a clean no-op: the
 history table still holds exactly one row, and Flyway reports "up to date. No migration necessary."
 
 ### Rollback
 
-The only production schema object changed by this procedure is `flyway_schema_history`, which contains no
-application data. The 22 application tables are never modified.
+**This deployment changes nothing in the database.** The 22 application tables are not modified, and the
+existing `flyway_schema_history` table and its baseline row are preserved exactly as they were. There is
+therefore **no database rollback to perform**.
 
-**Scope of this rollback.** This section covers a **failed or unwanted baseline deployment** — the case where
-Flyway baselined the schema but the deploy itself must be undone. It does **not** cover a partially applied
-SQL migration; see [Failure handling](#failure-handling) for that case, which is materially different.
+**Scope of this rollback.** This section covers a **failed or unwanted deploy** — the case where the new image
+must be withdrawn. It does **not** cover a partially applied SQL migration; see
+[Failure handling](#failure-handling) for that case, which is materially different.
 
 **To roll back:**
 
 1. Revert the Render deploy to the previous image. That image has no Flyway dependency and runs with
    `ddl-auto=update`, so it starts normally against the unchanged schema.
-2. Remove the history table so the database returns to its pre-change state:
-
-   ```sql
-   DROP TABLE IF EXISTS `flyway_schema_history`;
-   ```
-
-   This is safe to run unconditionally at this point: the table contains at most the single baseline marker
-   written by step 6, or nothing at all if the baseline did not run. Unlike the step-5 drop, there is no
-   emptiness precondition to check here, because the history table never holds application data.
-
+2. Nothing else. **Do not drop `flyway_schema_history`** — the baseline row is the only record that the 22
+   application tables are Flyway-managed, and dropping it would leave the database in the "non-empty schema
+   with no history table" state, which is precisely the failure this rollout exists to resolve.
 3. No application data is lost, because no existing table was modified.
 
-**To roll back to a pre-change snapshot** (only if the schema itself became corrupted by an unrelated cause):
+> **Do not run `flyway repair` as a rollback step.** `repair` realigns the history metadata against the
+> migration files on disk. With no migration files present, it could mark the existing baseline row as
+> deleted, leaving Flyway believing the schema is unmanaged. The baseline row is already correct and needs
+> no repair.
+
+**To roll back to a pre-deploy snapshot** (only if the schema itself became corrupted by an unrelated cause):
 restore the Aiven snapshot or the schema-only export from step 3, if one was taken. This is a full-database
 operation and requires its own authorization. If no precaution was taken, the fallback is to recreate the
 schema from scratch, which the owner has confirmed is acceptable.
 
-> **Important:** the rollback above undoes the *baseline*. It cannot undo a partially executed SQL
+> **Important:** the rollback above withdraws the *deploy*. It cannot undo a partially executed SQL
 > migration, because MySQL DDL is not transactional and the partially applied changes are already committed
 > to the database. A failed migration requires the separate procedure in [Failure handling](#failure-handling),
 > not this one.
@@ -1290,10 +1271,11 @@ schema from scratch, which the owner has confirmed is acceptable.
 
 | Symptom | Cause | Action |
 |---------|-------|--------|
-| Flyway logs `Unable to baseline schema history table ... as it already exists, and is empty` | Step 5 was skipped, or the table was recreated between step 5 and startup | Stop the deploy, re-run step 4 to confirm the table is still empty, re-run step 5, redeploy. **Do not** manually insert a baseline row. |
+| Flyway logs `Unable to baseline schema history table ... as it already exists, and is empty` | The history table is present but empty, so Flyway's baseline branch was skipped and it refused to proceed | Stop and re-run step 4. The confirmed production state has one baseline row, so this means the row was removed. Escalate and re-plan — **do not** manually insert a baseline row, and do not drop the table. |
 | Flyway logs `Found non-empty schema(s) ...` but no baseline row exists | The history table was absent but the schema was detected as non-empty by another path, or `baseline-on-migrate` did not apply | Stop. Confirm `SPRING_PROFILES_ACTIVE=prod` and that the prod properties file was actually loaded (check the Spring Boot `--debug` condition report). |
+| Flyway logs `Detected applied migration not resolved locally` | A migration file recorded in the history table is missing from `db/migration/`. A `BASELINE` marker is **synthetic** and is exempt from this check, so this message means a real `type = 'SQL'` row is involved | Stop. Inspect the history table. If a genuine migration row is unresolved, restore the file or escalate — **do not** run `flyway repair` without first understanding what it would remove. |
 | Startup fails with `SchemaManagementException` or a `validate` error | The `prod` profile did not activate, so Hibernate ran with `ddl-auto=update` or `validate` | Stop. Confirm profile activation. Revert the deploy if needed. |
-| Startup fails with `Could not resolve placeholder 'FRONTEND_URL'` | **`FRONTEND_URL` is not set in the Render environment.** It has no default in `application-prod.properties`, so the placeholder cannot be resolved. The baseline already succeeded by this point. | Set `FRONTEND_URL` to the real deployed frontend URL and redeploy. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). Do **not** treat this as a Flyway failure. |
+| Startup fails with `Could not resolve placeholder 'FRONTEND_URL'` | **`FRONTEND_URL` is not set in the Render environment.** It has no default in `application-prod.properties`, so the placeholder cannot be resolved. The Flyway validation has already succeeded by this point. | Set `FRONTEND_URL` to the real deployed frontend URL and redeploy. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). Do **not** treat this as a Flyway failure. |
 | Startup fails with `Brevo API key is required.` | This message can no longer occur. The startup requirement was removed; the key is now validated per send. | No action — see [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). If email is not working at runtime, the log will show a caught `EmailConfigurationException` instead, which does **not** affect startup. |
 | A migration failed partway and the schema is in an inconsistent state | **MySQL DDL is not transactional** — the statements that ran before the failure are already committed, and no rollback occurred | **Do not run `flyway repair` first.** Follow the [partial DDL recovery procedure](#partial-ddl-recovery-procedure) below: inspect the schema, correct it manually or restore from a schema export or snapshot if one was taken, and only then realign the history metadata. Never use `flyway clean`. |
 | A migration failed with a checksum mismatch | An applied migration file was edited | Restore the original file content. `validate-on-migrate=true` deliberately blocks startup here. |
@@ -1385,8 +1367,15 @@ Once the schema is confirmed to be in the intended state, realign Flyway's histo
 
 ```sql
 -- Remove the failed migration entry, then re-align checksums and missing entries.
+-- The WHERE clause matches ONLY failed entries. The successful version-0
+-- BASELINE row has success = 1 and is therefore never selected.
 DELETE FROM flyway_schema_history WHERE success = 0;
 ```
+
+> **⚠️ `flyway repair` must never be used to "fix" the baseline row.** The successful version-0 `BASELINE` row
+> is already correct and needs no repair. `repair` realigns the history metadata against the migration files
+> on disk; with no migration files present, it could mark the baseline row as deleted, leaving Flyway
+> believing the schema is unmanaged. `repair` is a tool for **failed migrations**, not for the baseline.
 
 In practice this is performed by the Flyway CLI's `repair` command against the production database, which
 performs the equivalent metadata realignment. Because it is a write operation against production, it must be
@@ -1428,9 +1417,54 @@ number of migrations that have genuinely been applied.
   production boot is not read-only.
 - **Render builds inside Docker.** The Maven build resolves dependencies from Maven Central inside the
   container and does not use the local Maven cache.
-- **Once a baseline exists, do not repeat the drop-and-rebaseline procedure.** The remediation is a one-time
-  operation for the pre-Flyway schema. After step 7 succeeds, the history table is the source of truth and
-  must never be dropped again — doing so would make Flyway re-baseline an already-migrated schema.
+- **The production baseline exists and must never be dropped.** The production database was inspected and
+  already contained a successful version-0 `BASELINE` row. The history table is the source of truth for
+  schema management and must never be dropped — doing so would make Flyway re-baseline an already-migrated
+  schema. See [Obsolete procedure](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute).
+
+---
+
+## Obsolete procedure — drop-and-rebaseline (historical, do not execute)
+
+> ### ⛔ OBSOLETE — DO NOT EXECUTE
+>
+> **This section records a procedure that was designed earlier in the project and is no longer part of the
+> deployment. It is retained only for historical accuracy.**
+>
+> - **The production database was never put through this procedure by this project.** When the production
+>   database was inspected, it **already contained** a valid, successful version-0 `BASELINE` row. No
+>   `DROP TABLE` was executed against production by this work.
+> - **The destructive statement has been removed from the active runbook.** The current procedure is
+>   [Step 4 — Verify the existing baseline](#step-4-verify-the-existing-baseline-read-only) and
+>   [Step 5 — Deploy the Flyway-enabled application](#step-5-deploy-the-flyway-enabled-application).
+> - **Do not run anything in this section.** Running it against the current production database would
+>   **destroy the only valid baseline** and return the database to the "non-empty schema with no history
+>   table" state.
+
+### What the procedure was
+
+The earlier design assumed the production `flyway_schema_history` table existed but was **empty**, which
+suppresses Flyway's automatic baselining (the entire baseline branch in Flyway 11.7.2 is guarded by
+`if (!schemaHistory.exists())`, so `baseline-on-migrate=true` is never consulted when the table is present).
+The proposed remedy was to drop the empty table so that Flyway would recreate and baseline it at version 0 on
+the next startup.
+
+**That premise turned out to be false.** The production table was not empty — it held one successful baseline
+row — so the remedy was unnecessary and would have been destructive. The active runbook reflects the real
+state.
+
+### Why the mechanical detail is still worth recording
+
+The Flyway 11.7.2 behaviour that motivated the original design remains true and is the reason the current
+runbook's decision gate is written the way it is:
+
+| Production state | Flyway 11.7.2 behaviour |
+|---|---|
+| History table **absent**, schema non-empty | `baseline-on-migrate=true` baselines at version 0. |
+| History table **present and empty** | Baseline branch skipped → `Unable to baseline schema history table ... as it already exists, and is empty`. Startup fails. |
+| History table **present with a successful baseline row** | Baseline branch skipped → validation succeeds → `Schema "defaultdb" is up to date. No migration necessary.` |
+
+The third row is the **confirmed production state**, and it is the only one that needs to work.
 
 ---
 
@@ -1444,10 +1478,10 @@ with a recorded decision.
 
 | # | Item | Status | How to resolve |
 |---|------|--------|----------------|
-| B1 | **Explicit production authorization for the `DROP TABLE flyway_schema_history` in runbook step 5** | ☐ Outstanding | Obtain written authorization from the owner of the production database. This document does not confer it. Without it, stop before step 5. **This remains mandatory.** |
-| B2 | ~~A verified, restorable backup of the production database~~ → **Optional precaution: schema-only export and/or Aiven snapshot** | ➖ **No longer a blocker — optional** | The owner has confirmed Smart Mess is not in production use, that existing data may be lost, and that a fresh database is acceptable. A full schema-and-data backup with a restore test is therefore **not required**. Runbook step 3 documents a **schema-only export** (`mysqldump --no-data`) and an **Aiven snapshot** as recommended but optional precautions. Neither gates the deployment. |
+| B1 | ~~**Explicit production authorization for the `DROP TABLE flyway_schema_history`**~~ → **No longer required — the drop was removed from the runbook** | ☑ **Resolved — obsolete** | The drop-and-rebaseline procedure was removed when the production database was inspected and found to **already have** a valid version-0 `BASELINE` row. The active runbook performs **no schema change**, so there is no destructive statement left to authorize. The obsolete procedure is retained only as a non-executable historical record — see [Obsolete procedure](#obsolete-procedure-drop-and-rebaseline-historical-do-not-execute). |
+| B2 | ~~A verified, restorable backup of the production database~~ → **Optional precaution: schema-only export and/or Aiven snapshot** | ➖ **No longer a blocker — optional** | The owner has confirmed Smart Mess is not in production use, that existing data may be lost, and that a fresh database is acceptable. This deployment performs no schema change at all, so the exposure is lower still. Runbook step 3 documents a **schema-only export** (`mysqldump --no-data`) and an **Aiven snapshot** as recommended but optional precautions. Neither gates the deployment. |
 | B3 | **`SPRING_PROFILES_ACTIVE=prod` confirmed in Render** | ☑ **Previously confirmed** — final pre-deployment recheck required | This was confirmed manually in Render at an earlier point. It was **not** rechecked during the documentation work that produced this plan, and it cannot be verified from the repository. **Recheck immediately before the window**, because the value may have changed since. If it is unset, the `prod` properties file never loads and Flyway stays disabled in production. |
-| B4 | **Aiven MySQL privileges confirmed for `CREATE TABLE` and `DROP TABLE`** | ☑ **Previously confirmed** — final pre-deployment recheck required | The `avnadmin` user was previously confirmed to hold both `CREATE` and `DROP` privileges. This was **not** rechecked during the documentation work that produced this plan. **Recheck the grants immediately before the window**. If `DROP` is not granted, the approved remediation cannot run and the deployment must be rescheduled. |
+| B4 | **Aiven MySQL privileges confirmed for `CREATE` and `ALTER`** | ☑ **Previously confirmed** — final pre-deployment recheck required | The `avnadmin` user was previously confirmed to hold `CREATE` and `DROP`. **This deployment needs no `DROP`** — it changes no schema — but a future versioned migration does. The privileges a normal migration requires are `CREATE` and `ALTER` (plus `INDEX` and `REFERENCES` for constraint and index work); `DROP` is required only by a migration that drops an object. **Recheck the grants immediately before the window.** If `CREATE` or `ALTER` is missing, a future migration would fail and the deployment must be rescheduled. |
 | B5 | ~~**`BREVO_API_KEY` present in the Render environment**~~ → **No longer required for startup** | ☑ **Resolved — not a deployment blocker** | The startup requirement has been removed. `EmailServiceImpl` no longer fails at construction when the key is missing or blank; the key is validated before each send instead, so the application starts with or without it. **Email delivery remains unavailable without a valid key** — sends fail with a clear `EmailConfigurationException` that the existing callers catch and log, so the surrounding business operation still succeeds. See [Resolved issue: Brevo startup requirement](#resolved-issue-the-brevo-startup-requirement-has-been-removed). Setting a valid `BREVO_API_KEY` in Render is still recommended so that email actually works, but it no longer gates the deployment. |
 | B6 | **Single-instance scaling confirmed for the window** | ☐ Outstanding | Scale the backend to one instance so no two instances run Flyway concurrently. |
 | B7 | **`FRONTEND_URL` set to the real deployed frontend URL in the Render environment** | ☐ Outstanding | **Mandatory.** `application-prod.properties` sets `app.frontend.url=${FRONTEND_URL}` with **no default**, so an unset or placeholder value fails application startup with an unresolved-placeholder error. It must be the real deployed frontend origin (for example `https://<the deployed frontend host>`), not `http://localhost:5173` and not a placeholder. Registration and password-reset links are built from this value — see [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). |
@@ -1456,12 +1490,12 @@ with a recorded decision.
 
 | # | Item | Expected result | Verified |
 |---|------|-----------------|----------|
-| V1 | History table exists before the drop | One row from `SHOW TABLES LIKE 'flyway_schema_history'` | ☐ |
-| V2 | History table is empty before the drop | `SELECT COUNT(*) ... FROM flyway_schema_history` = `0` | ☐ |
-| V3 | History table absent after the drop | `SHOW TABLES LIKE 'flyway_schema_history'` returns zero rows | ☐ |
-| V4 | **Only** the history table was dropped — the 22 application tables are all still present | `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name NOT LIKE 'flyway%'` = `22`, matching the step 2 capture | ☐ |
-| V5 | Baseline succeeds at startup | Log line `Successfully baselined schema with version: 0` | ☐ |
-| V6 | Exactly one history row | Exactly one row with `type='BASELINE'`, `version='0'`, `success=1` (expected: `installed_rank=1`, `description='pre-flyway schema'`, `script=NULL`, `checksum=NULL`) | ☐ |
+| V1 | History table exists before the deploy | One row from `SHOW TABLES LIKE 'flyway_schema_history'` | ☐ |
+| V2 | History table holds exactly one row before the deploy | `SELECT COUNT(*) ... FROM flyway_schema_history` = `1` | ☐ |
+| V3 | The baseline row is the confirmed one | `type='BASELINE'`, `version='0'`, `description='Existing production schema'`, `script='Existing production schema'`, `success=1` | ☐ |
+| V4 | The 22 application tables are all present | `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name NOT LIKE 'flyway%'` = `22`, matching the step 2 capture | ☐ |
+| V5 | Flyway reports the schema is up to date | Log line `Schema "defaultdb" is up to date. No migration necessary.` | ☐ |
+| V6 | Exactly one history row, unchanged by the deploy | Exactly one row with `type='BASELINE'`, `version='0'`, `success=1` (expected: `installed_rank=1`, `description='Existing production schema'`, `script='Existing production schema'`, `checksum=NULL`, `installed_by='avnadmin'`) — **identical to the pre-deploy capture** | ☐ |
 | V7 | No SQL migration was applied | `SELECT COUNT(*) ... WHERE type='SQL'` = `0` | ☐ |
 | V8 | No failed history rows | `SELECT COUNT(*) ... WHERE success=0` = `0` | ☐ |
 | V9 | Schema structurally unchanged | `SHOW CREATE TABLE` output for `menu_intelligence_analysis_runs` and `mess_settings` byte-identical to the step 2 capture; `ENUM` columns and `analysis_period_days` intact | ☐ |
@@ -1469,7 +1503,7 @@ with a recorded decision.
 | V11 | Manual workflow checks pass | Owner login, mess creation, customer registration/approval, menu publish and meal response, bill generation and payment, Menu Insights rendering | ☐ |
 | V12 | Normal scaling restored and redeploy is a clean no-op | History still holds exactly one row; Flyway reports "up to date. No migration necessary." | ☐ |
 | V13 | *Optional:* schema-only export and/or Aiven snapshot taken | Not required. If taken, the export is present and shows `CREATE TABLE` for all 22 application tables. | ☐ |
-| V14 | **The application started successfully, not just the baseline** | Log line `Started BackendApplication` and the service responding. A successful baseline alone is not sufficient — a missing `FRONTEND_URL` fails startup *after* the baseline. | ☐ |
+| V14 | **The application started successfully, not just the Flyway check** | Log line `Started BackendApplication` and the service responding. The Flyway "up to date" line alone is not sufficient — a missing `FRONTEND_URL` fails startup afterwards. | ☐ |
 | V15 | **The registration link points at the real deployed frontend** | Generate a customer registration link and confirm it starts with the deployed frontend origin from `FRONTEND_URL`, not `localhost:5173`. | ☐ |
 | V16 | *Optional:* email delivery works | Not required. If `BREVO_API_KEY` is set, trigger a password reset and confirm the email is sent. Without a key, the send is refused with a logged `EmailConfigurationException` and the application is unaffected. | ☐ |
 
@@ -1488,31 +1522,32 @@ with a recorded decision.
 
 > **NOT READY TO DEPLOY.**
 >
-> The implementation and the baseline mechanism are verified — the drop-and-rebaseline procedure was proven
-> end-to-end against a restored copy of the real production schema, producing exactly one version-0 `BASELINE`
-> row with zero SQL migrations applied and a byte-identical structural diff for all 22 application tables.
+> The implementation and the Flyway startup behaviour are verified, and the **production baseline already
+> exists and is correct**: the live database holds exactly one successful version-0 `BASELINE` row, the 22
+> application tables are intact, and no versioned migration has been applied. **The deployment is
+> non-destructive** — it starts the application against an already-baselined database and changes no schema.
 >
-> The remaining gap is **operational, not technical**: the procedure requires a destructive `DROP TABLE`
-> against the production database, and that requires **(B1) explicit production authorization**, which cannot
-> be produced from the repository. **B6** (single-instance scaling) and the new **B7** (`FRONTEND_URL`) must
-> also be settled before the window opens.
+> The remaining gap is **operational, not technical**: **B6** (single-instance scaling) and **B7**
+> (`FRONTEND_URL`) must be settled before the window opens, and **B3** (`SPRING_PROFILES_ACTIVE=prod`) and
+> **B4** (the `CREATE`/`ALTER` grants) require a final recheck immediately before the window, because their
+> values may have changed since they were last confirmed.
+>
+> **(B1) is resolved.** The `DROP TABLE` authorization is **no longer required**, because the destructive step
+> was removed from the runbook once the existing baseline was confirmed. There is no destructive statement
+> left in the active procedure.
 >
 > **(B2) is no longer a blocker.** The owner has confirmed that Smart Mess is not in production use, that
-> existing application data may be lost, and that starting from a fresh database is acceptable. A full
-> schema-and-data backup with a restore test is therefore not required. A schema-only export and an Aiven
-> snapshot remain available as recommended, optional precautions in runbook step 3.
+> existing application data may be lost, and that starting from a fresh database is acceptable. This
+> deployment performs no schema change at all, so the exposure is lower still. A schema-only export and an
+> Aiven snapshot remain available as recommended, optional precautions in runbook step 3.
 >
 > **(B5) is no longer a blocker.** The Brevo startup requirement has been removed. The application starts
 > without a `BREVO_API_KEY`; email delivery simply stays unavailable until a valid key is configured.
 >
-> **(B7) is a new, mandatory check.** `FRONTEND_URL` has no default in the production profile, so it must be
+> **(B7) is a mandatory check.** `FRONTEND_URL` has no default in the production profile, so it must be
 > set to the real deployed frontend URL or the application will not start.
 >
-> B3 and B4 were confirmed earlier (the `prod` profile is set in Render, and `avnadmin` holds `CREATE` and
-> `DROP`), but neither was rechecked while this plan was written. Both require a **final recheck immediately
-> before the window**, because the value may have changed since.
->
-> The rollout must not be marked ready while **B1**, **B6** or **B7** remain unresolved. B3 and B4 must be
+> The rollout must not be marked ready while **B6** or **B7** remain unresolved. B3 and B4 must be
 > rechecked or confirmed on the day.
 
 ---
@@ -1545,7 +1580,8 @@ the server version:
 | `recommendFlywayUpgradeIfNecessary("8.1")` | Calls `LOG.warn(...)` — **warning only** | Triggers — 8.4.11 is newer than 8.1 |
 
 Only the third check fires, and its implementation is a `LOG.warn` with no exception. **The warning path is
-non-fatal: it cannot prevent Flyway from starting or from executing the baseline.**
+non-fatal: it cannot prevent Flyway from starting, from validating the existing baseline, or from applying a
+future migration.**
 
 **The warning the operator should expect on MySQL 8.4.11:**
 
@@ -1557,13 +1593,11 @@ The latest supported version of MySQL is 8.1.
 The same warning text was observed during local verification against MySQL 9.0; the version in the message is
 whatever the running server reports.
 
-**What was actually verified against 8.4.11.** The baseline procedure in the
-[production deployment runbook](#production-deployment-runbook) was validated against a restored copy of the
-actual production schema (server version 8.4.11) and produced the expected result:
-`Successfully baselined schema with version: 0`, exactly one history row, zero SQL migrations applied, and a
-byte-identical structural diff for all 22 application tables. The specific behaviours this phase depends on —
-history-table creation, baselining, and `validate-on-migrate` against an unchanged schema — were all exercised
-successfully against the real 8.4.11 schema.
+**What was actually verified against 8.4.11.** The startup behaviour this deployment depends on was validated
+against a restored copy of the actual production schema (server version 8.4.11). The specific behaviours that
+matter for this phase — reading an existing version-0 baseline, validating it, and reporting that no migration
+is necessary against an unchanged schema — were all exercised successfully against the real 8.4.11 schema, with
+zero SQL migrations applied and a byte-identical structural diff for all 22 application tables.
 
 **Residual risk.** The behaviours that matter for this phase work, but they have not been exercised by Flyway's
 own test matrix on 8.4.11. Specifically:
@@ -1577,18 +1611,18 @@ own test matrix on 8.4.11. Specifically:
   manually or by disabling `validate-on-migrate`.
 
 **Decision: retain Flyway 11.7.2 for this deployment.** The warning is not cosmetic — it accurately reports
-that this combination is outside Flyway's tested matrix — but it is non-fatal, the baseline is verified against
-the real schema, and upgrading the migration engine in the same release that performs a destructive
-`DROP TABLE` against production would combine two variables at the most fragile moment of the rollout. Flyway
-12.x would raise the tested ceiling above MySQL 8.4.11 and remove the warning, but it would also move the
-project off the version Spring Boot 3.5.16 tests with, add a second Jackson stack (Jackson 3, under the
-`tools.jackson` group) to a project that uses Jackson 2 throughout, and introduce Flyway 12's new licensing
-model. **Any Flyway upgrade is deferred to a separate future change**, to be scheduled once the baseline is live
-in production and at least one real migration has run.
+that this combination is outside Flyway's tested matrix — but it is non-fatal and the startup behaviour is
+verified against the real schema. This deployment performs no destructive operation, so there is no fragile
+moment during which an engine change would add risk. Flyway 12.x would raise the tested ceiling above
+MySQL 8.4.11 and remove the warning, but it would also move the project off the version Spring Boot 3.5.16
+tests with, add a second Jackson stack (Jackson 3, under the `tools.jackson` group) to a project that uses
+Jackson 2 throughout, and introduce Flyway 12's new licensing model. **Any Flyway upgrade is deferred to a
+separate future change**, to be scheduled once the baseline is live in production and at least one real
+migration has run through it.
 
-**Action for the operator.** Expect the warning in the deploy log during step 6 of the runbook. **Do not treat
-the warning alone as a deployment failure.** The success criteria are the baseline message, the startup
-message, and the history-row verification — see [Step 6](#step-6-deploy-the-flyway-enabled-application).
+**Action for the operator.** Expect the warning in the deploy log during step 5 of the runbook. **Do not treat
+the warning alone as a deployment failure.** The success criteria are the "up to date" message, the startup
+message, and the history-row verification — see [Step 5](#step-5-deploy-the-flyway-enabled-application).
 
 ### Resolved issue: the Brevo startup requirement has been removed
 
@@ -1679,12 +1713,12 @@ this failure does not block the build.
 ### Deferred: upgrade Flyway off the Spring Boot 3.5.16 BOM version
 
 Flyway **11.7.2** is retained for this deployment by decision, because the MySQL 8.4.11 compatibility warning
-is non-fatal and the baseline was verified against the real production schema. The upgrade is therefore a
-**separate future change**, not something to bundle into the baseline deployment.
+is non-fatal and the startup behaviour was verified against the real production schema. The upgrade is
+therefore a **separate future change**, not something to bundle into this deployment.
 
 **When to do it.** Once the baseline is live in production **and** at least one real SQL migration has run
-through it. Upgrading the migration engine at the same time as a destructive `DROP TABLE` against production
-would combine two variables at the most fragile moment of the rollout.
+through it. Upgrading the migration engine in the same release that first applies real migrations would
+combine two variables at the most fragile moment of the rollout.
 
 **What it would involve.** Spring Boot exposes `flyway.version` as a supported override property, so the
 change would be a property override plus a verification cycle. The target should preferably be a version
@@ -1702,7 +1736,7 @@ Spring Boot itself manages, rather than a manual override to a newer line.
   `NoSuchMethodError` for the removed `cleanOnValidationError` method), so the combination is supported. It is
   nevertheless not the combination Spring Boot tests with.
 - The baseline mechanism itself is unchanged between 11.7.2 and 12.x, including the `!schemaHistory.exists()`
-  guard, so the drop-and-rebaseline procedure would behave identically.
+  guard, so the startup behaviour against an existing baseline would be identical.
 
 **Verification required.** Re-run the disposable-database baseline verification against a restored copy of the
 production schema with the new version, and confirm the baseline row, the zero-SQL-migration count and the
