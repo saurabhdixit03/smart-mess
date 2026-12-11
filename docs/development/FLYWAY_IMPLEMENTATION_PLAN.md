@@ -48,7 +48,11 @@ separately (see [Future Migrations](#future-migrations)).
 ## Background and key findings
 
 These findings were established by inspecting the Flyway 11.7.2, Spring Boot 3.5.16, Hibernate 6.6.53 and
-MySQL Connector/J 26.10.0 sources directly. They constrain the plan and should not be re-derived from memory.
+MySQL Connector/J 9.7.0 sources directly. They constrain the plan and should not be re-derived from memory.
+
+The versions above are the ones the project actually resolves. Spring Boot 3.5.16 manages them through its
+dependency BOM: `flyway-core` and `flyway-mysql` at 11.7.2, and `mysql-connector-j` at 9.7.0. The project
+declares all three without an explicit `<version>`, so it inherits the BOM's versions.
 
 ### Current state
 
@@ -714,6 +718,7 @@ java -jar target/backend-0.0.1-SNAPSHOT.jar
 | `Successfully baselined schema with version: 0` | The baseline happened at version 0. |
 | `Creating Schema History table "..."."flyway_schema_history" with baseline ...` | The history table and the baseline marker were created together. |
 | `Schema "..." is up to date. No migration necessary.` | On the **second** start, the baseline is a no-op. |
+| Expected, and **not** a failure: `Flyway upgrade recommended: MySQL 8.4.11 is newer than this version of Flyway ...` | Flyway 11.7.2 logs this warning because MySQL 8.4.11 is above its tested ceiling of MySQL 8.1. The warning path only logs, so it does **not** prevent baseline execution, and it must not be treated as a failed run. See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411). |
 | Must **not** appear: `Found non-empty schema(s) ... but no schema history table` | `baseline-on-migrate` did not fire. |
 | Must **not** appear: `Detected resolved migration not applied to database` | No stray migration file is present. |
 | Must **not** appear: `Schema-validation: wrong column type encountered` | Confirms `ddl-auto=none` is in effect, not `validate`. |
@@ -917,7 +922,7 @@ All checks must pass before the maintenance window is entered. If any check fail
 | 6 | Aiven MySQL privileges are sufficient | Confirm the application user can `CREATE TABLE` and `DROP TABLE` in the target schema | `CREATE` and `DROP` both granted. **Previously confirmed for `avnadmin`, but not rechecked during the documentation work — recheck the grants now.** If `DROP` is not granted, the approved remediation cannot be executed and the deployment must be rescheduled. |
 | 7 | Single instance is achievable | Render service instance count | Scaled to **1** instance for the window |
 | 8 | **`FRONTEND_URL` is set to the real deployed frontend URL** | Inspect the Render service environment for `FRONTEND_URL` | **Mandatory.** A real `https://` origin for the deployed frontend. **Not** `http://localhost:5173`, **not** a placeholder, **not** empty. An unset value fails application startup with an unresolved-placeholder error. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). |
-| 9 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged; expected to be a warning, not a failure |
+| 9 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged. Flyway 11.7.2 warns against MySQL 8.4.11 because 8.4.11 is above its tested ceiling. **Expected, non-fatal, and not a deployment failure.** |
 | 10 | *Optional:* schema-only export taken | `mysqldump --no-data` | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
 | 11 | *Optional:* Aiven snapshot taken | Aiven console | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
 | 12 | *Optional:* `BREVO_API_KEY` set | Inspect the Render service environment | **Not required.** The application starts without it and email delivery is simply unavailable. Set a valid key if email should work. See [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). |
@@ -1128,6 +1133,32 @@ SELECT COUNT(*) AS application_tables
    succeeded, leaving the service down while the database work succeeded. That is the same misleading
    situation the removed Brevo requirement used to cause, so confirm the startup completed, not just that the
    baseline was logged.
+
+> ### ⚠️ Expected warning: the MySQL 8.4.11 compatibility notice
+>
+> Flyway 11.7.2 emits one warning at startup against MySQL 8.4.11:
+>
+> ```
+> Flyway upgrade recommended: MySQL 8.4.11 is newer than this version of Flyway and support has not been tested.
+> The latest supported version of MySQL is 8.1.
+> ```
+>
+> **This warning is expected. Do not treat it as a deployment failure, and do not roll back because of it.**
+>
+> The warning path only logs. It cannot prevent Flyway from starting or from executing the baseline. MySQL
+> 8.4.11 is above the version ceiling Flyway 11.7.2 has tested, which is why the notice appears — but the
+> baseline was verified end-to-end against a restored copy of the real 8.4.11 production schema.
+>
+> **The actual success criteria for this deploy are:**
+>
+> 1. `Successfully baselined schema with version: 0`
+> 2. `Started BackendApplication`
+> 3. Exactly one successful baseline row in `flyway_schema_history`, verified in
+>    [step 7](#step-7-verify-the-version-0-baseline-record) and [step 8](#step-8-verify-that-no-sql-migration-ran).
+>
+> The absence of warnings is **not** a success criterion. See
+> [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) for the full assessment
+> and the decision to retain Flyway 11.7.2 for this deployment.
 
 ### Step 7 — Verify the version-0 baseline record
 
@@ -1446,7 +1477,7 @@ with a recorded decision.
 
 | # | Item | Decision |
 |---|------|----------|
-| R1 | **Flyway 11.7.2 vs MySQL 8.4.11** — MySQL 8.4.11 is above Flyway 11.7.2's tested ceiling of MySQL 8.1, so a version warning is expected. The baseline mechanism was verified end-to-end against a restored copy of the actual production schema. | Accepted. Monitor the warning during the deploy; do not upgrade Flyway as part of this rollout. See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411). |
+| R1 | **Flyway 11.7.2 vs MySQL 8.4.11** — MySQL 8.4.11 is above Flyway 11.7.2's tested ceiling of MySQL 8.1, so a version warning is expected. Flyway 11.7.2 has not tested against MySQL 8.4.11, and it is **not** among Flyway's officially verified database versions. The warning path is non-fatal, and the baseline mechanism was verified end-to-end against a restored copy of the actual production schema. | Accepted. **Flyway 11.7.2 is retained for this deployment.** Expect the warning and do not treat it as a deployment failure; the success criteria are the baseline message, the startup message, and the history-row verification. **Any Flyway upgrade is deferred to a separate future change.** See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411). |
 | R2 | **`MenuIntelligenceGeminiIT` fails** with `Google GenAI project-id must be set!` because `GEMINI_API_KEY` is unset. Proven pre-existing by reproducing the identical failure on code with no Flyway test change. | Accepted. The test is not part of the deployment gate and CI runs with `-DskipTests`. Not a regression. |
 | R3 | **CI skips tests** — the workflow runs `mvn --batch-mode clean package -DskipTests`, so the Flyway change has no automated signal. | Accepted for this phase. Adding `mvn verify` is a separate follow-up. |
 | R4 | **`ddl-auto=validate` is not used in production** — Hibernate performs no schema validation, so an unintended schema drift would not be caught at startup. | Accepted. `validate` is blocked by the MySQL `ENUM` type-mapping divergence; see [Known follow-up work](#known-follow-up-work). |
@@ -1495,38 +1526,69 @@ These items are out of scope for this phase and are recorded so they are not los
 Flyway **11.7.2** is the version managed by the Spring Boot 3.5.16 dependency BOM. The production Aiven MySQL
 server reports **Server version 8.4.11** in the schema export header.
 
-**Observed during local verification against MySQL 9.0:**
+**MySQL 8.4.11 is not among Flyway's officially verified database versions.** Redgate's published MySQL
+driver reference lists the verified versions, and MySQL 8.4 is not among them; the supported-database matrix
+omits 8.4 as well. That reference describes the current Flyway line rather than 11.7.2 specifically, so the
+precise statement is: **Flyway 11.7.2 has not tested against MySQL 8.4.11, and MySQL 8.4.11 must not be
+described as verified or certified by Flyway 11.7.2.**
+
+This is a **"tested" versus "working"** distinction: 8.4.11 is above the version ceiling Flyway 11.7.2 has
+actually exercised, not a configuration the product refuses to run.
+
+**Why the warning appears.** Flyway 11.7.2's `MySQLDatabase.ensureSupported()` performs three checks against
+the server version:
+
+| Check | Behaviour | Result for MySQL 8.4.11 |
+| --- | --- | --- |
+| `ensureDatabaseIsRecentEnough("5.1")` | Throws `FlywayDbUpgradeRequiredException` — **hard failure** | Passes — 8.4.11 is at least 5.1 |
+| `ensureDatabaseNotOlderThanOtherwise…("8.0", PREMIUM)` | Logs at INFO, and only when the server is older than 8.0 | Passes — the condition is never met |
+| `recommendFlywayUpgradeIfNecessary("8.1")` | Calls `LOG.warn(...)` — **warning only** | Triggers — 8.4.11 is newer than 8.1 |
+
+Only the third check fires, and its implementation is a `LOG.warn` with no exception. **The warning path is
+non-fatal: it cannot prevent Flyway from starting or from executing the baseline.**
+
+**The warning the operator should expect on MySQL 8.4.11:**
 
 ```
-Flyway upgrade recommended: MySQL 9.0 is newer than this version of Flyway and support has not been tested.
+Flyway upgrade recommended: MySQL 8.4.11 is newer than this version of Flyway and support has not been tested.
 The latest supported version of MySQL is 8.1.
 ```
 
-Flyway maintains a *tested* version ceiling, and in Flyway 11.7.2 that ceiling is MySQL 8.1. Production
-MySQL 8.4.11 is therefore **above** the tested ceiling — it will emit an upgrade recommendation warning even
-though the baseline mechanism itself was verified to work against a faithful 8.4.11 schema copy.
+The same warning text was observed during local verification against MySQL 9.0; the version in the message is
+whatever the running server reports.
 
-**Assessment.** The baseline procedure in the [production deployment runbook](#production-deployment-runbook)
-was validated against a restored copy of the actual production schema (server version 8.4.11) and produced the
-expected result: `Successfully baselined schema with version: 0`, exactly one history row, zero SQL migrations
-applied, and a byte-identical structural diff for all 22 application tables. The warning is therefore
-**expected and non-blocking for this baseline**.
+**What was actually verified against 8.4.11.** The baseline procedure in the
+[production deployment runbook](#production-deployment-runbook) was validated against a restored copy of the
+actual production schema (server version 8.4.11) and produced the expected result:
+`Successfully baselined schema with version: 0`, exactly one history row, zero SQL migrations applied, and a
+byte-identical structural diff for all 22 application tables. The specific behaviours this phase depends on —
+history-table creation, baselining, and `validate-on-migrate` against an unchanged schema — were all exercised
+successfully against the real 8.4.11 schema.
 
-**Residual risk.** The warning refers to MySQL versions *newer* than Flyway's tested ceiling generally. The
-specific behaviours that matter for this phase — history-table creation, baselining, and `validate-on-migrate`
-against an unchanged schema — were all exercised successfully. However:
+**Residual risk.** The behaviours that matter for this phase work, but they have not been exercised by Flyway's
+own test matrix on 8.4.11. Specifically:
 
-- The warning was observed on MySQL 9.0 locally. The operator should expect an equivalent warning on MySQL
-  8.4.11. It is a **warning, not an error**, and does not block startup.
-- If a future Flyway upgrade changes the supported ceiling, the warning disappears. Upgrading Flyway is
-  **not** part of this phase and must not be bundled into the baseline deployment.
+- The MySQL SQL parser is unchanged between Flyway 11.7.2 and 12.11.0, so `DELIMITER` handling, `#` comments
+  and `ENUM` column definitions carry no additional parsing risk.
+- `MySQLDatabaseType` accepts any server whose product name contains "MySQL", so there is no separate driver or
+  server-version gate. The project's MySQL Connector/J 9.7.0 satisfies Flyway's stated minimum driver version.
 - If Flyway 11.7.2 ever blocks or misbehaves against MySQL 8.4.11, the correct response is to upgrade Flyway
   to a version whose tested ceiling covers MySQL 8.4 — never to work around it by inserting history rows
   manually or by disabling `validate-on-migrate`.
 
-**Action for the operator.** Note the warning in the deploy log during step 6 of the runbook and confirm the
-baseline message still appears. If the application fails to start because of this warning, stop and roll back
-per the runbook's rollback section rather than improvising.
+**Decision: retain Flyway 11.7.2 for this deployment.** The warning is not cosmetic — it accurately reports
+that this combination is outside Flyway's tested matrix — but it is non-fatal, the baseline is verified against
+the real schema, and upgrading the migration engine in the same release that performs a destructive
+`DROP TABLE` against production would combine two variables at the most fragile moment of the rollout. Flyway
+12.x would raise the tested ceiling above MySQL 8.4.11 and remove the warning, but it would also move the
+project off the version Spring Boot 3.5.16 tests with, add a second Jackson stack (Jackson 3, under the
+`tools.jackson` group) to a project that uses Jackson 2 throughout, and introduce Flyway 12's new licensing
+model. **Any Flyway upgrade is deferred to a separate future change**, to be scheduled once the baseline is live
+in production and at least one real migration has run.
+
+**Action for the operator.** Expect the warning in the deploy log during step 6 of the runbook. **Do not treat
+the warning alone as a deployment failure.** The success criteria are the baseline message, the startup
+message, and the history-row verification — see [Step 6](#step-6-deploy-the-flyway-enabled-application).
 
 ### Resolved issue: the Brevo startup requirement has been removed
 
@@ -1613,6 +1675,38 @@ because `GEMINI_API_KEY` is not set in the test environment. This is:
 **Action.** The test remains excluded from the deployment-readiness gate. It must not be treated as a
 regression when the branch is deployed. CI currently runs `mvn --batch-mode clean package -DskipTests`, so
 this failure does not block the build.
+
+### Deferred: upgrade Flyway off the Spring Boot 3.5.16 BOM version
+
+Flyway **11.7.2** is retained for this deployment by decision, because the MySQL 8.4.11 compatibility warning
+is non-fatal and the baseline was verified against the real production schema. The upgrade is therefore a
+**separate future change**, not something to bundle into the baseline deployment.
+
+**When to do it.** Once the baseline is live in production **and** at least one real SQL migration has run
+through it. Upgrading the migration engine at the same time as a destructive `DROP TABLE` against production
+would combine two variables at the most fragile moment of the rollout.
+
+**What it would involve.** Spring Boot exposes `flyway.version` as a supported override property, so the
+change would be a property override plus a verification cycle. The target should preferably be a version
+Spring Boot itself manages, rather than a manual override to a newer line.
+
+**What to weigh before doing it.**
+
+- Flyway 12.x raises the tested MySQL ceiling above 8.4.11, which removes the warning entirely.
+- Flyway 12.x adds a **Jackson 3** dependency (`tools.jackson.core:jackson-databind`) alongside the project's
+  existing Jackson 2 stack (`com.fasterxml.jackson`, 2.21.4). The two coexist under different group IDs, so
+  they do not conflict, but a second Jackson stack is added.
+- Flyway 12.x introduces a new licensing model with a `flyway.communityDBSupportEnabled` flag. **MySQL is
+  unaffected** — it is not a community database type — but the flag must be understood before upgrading.
+- Spring Boot 3.5.16's Flyway autoconfiguration was written to tolerate Flyway 12 (it catches the
+  `NoSuchMethodError` for the removed `cleanOnValidationError` method), so the combination is supported. It is
+  nevertheless not the combination Spring Boot tests with.
+- The baseline mechanism itself is unchanged between 11.7.2 and 12.x, including the `!schemaHistory.exists()`
+  guard, so the drop-and-rebaseline procedure would behave identically.
+
+**Verification required.** Re-run the disposable-database baseline verification against a restored copy of the
+production schema with the new version, and confirm the baseline row, the zero-SQL-migration count and the
+22-table structural diff are unchanged.
 
 ### 1. Move production to `ddl-auto=validate`
 
