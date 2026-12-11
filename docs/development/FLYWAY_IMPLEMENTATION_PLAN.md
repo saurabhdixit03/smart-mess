@@ -27,6 +27,7 @@ separately (see [Future Migrations](#future-migrations)).
 | `baseline-on-migrate` | `true` | Allows Flyway to adopt the existing non-empty production schema on first run. Requires the history table to be absent. |
 | Pre-deploy remediation | **drop the empty `flyway_schema_history`** | Production already has an empty history table, which suppresses automatic baselining. The approved strategy is to drop that one empty table during the maintenance window and let Flyway recreate and baseline it. See [Production deployment runbook](#production-deployment-runbook). |
 | Application tables in production | **kept unchanged** | The 22 application tables and their schema are preserved. Only the empty `flyway_schema_history` table is dropped. |
+| Data-loss position | **data loss acceptable** | The owner has confirmed Smart Mess is not in production use, that existing application data may be lost, and that a fresh database is acceptable. A full schema-and-data backup with a restore test is therefore **not** a deployment blocker; a schema-only export and an Aiven snapshot are optional precautions. |
 | `clean-disabled` | `true` | `flyway clean` must never be able to drop production tables. This is also the Spring Boot default. |
 | `validate-on-migrate` | `true` | Detects changed checksums on already-applied migrations. Also the default. |
 | `out-of-order` | `false` | Prevents a late-added low-numbered migration from silently applying after later versions. Also the default. |
@@ -148,7 +149,9 @@ Practical consequences:
 
 - Keep each migration small and individually verifiable.
 - Never bundle multiple risky DDL operations into one migration.
-- Take a fresh backup immediately before applying any migration to production.
+- Take a fresh schema export before applying any **real SQL migration** to production. This matters for
+  future migrations that change application tables; it does not apply to the one-time baseline operation,
+  which touches only Flyway's own empty metadata table.
 - Never use `flyway clean` as a recovery mechanism — it drops every object in the schema, including all
   application tables and their data.
 
@@ -581,8 +584,10 @@ Replace it with text that states:
 - Migration files live in `backend/src/main/resources/db/migration/` and are named
   `V<version>__<description>.sql`.
 - Local development keeps `spring.jpa.hibernate.ddl-auto=update` with Flyway disabled.
-- The backup instruction before a schema-changing deploy still applies, and becomes mandatory because
-  MySQL DDL is not transactional.
+- The backup instruction in the README applies to **future releases that apply real SQL migrations**, and
+  becomes mandatory then because MySQL DDL is not transactional. It does **not** gate the one-time
+  drop-and-rebaseline baseline operation, for which a schema-only export and an Aiven snapshot are optional
+  precautions — see [Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
 - The existing per-release schema notes for Menu Combination Intelligence remain as the operational record of
   what that release applied.
 
@@ -662,7 +667,8 @@ mysql --host=localhost --user=root --password -e \
 mysql --host=localhost --user=root --password smart_mess_baseline_test < smart_mess_pre_flyway.sql
 ```
 
-Take an Aiven console snapshot as well, as an independent restore point.
+An Aiven console snapshot may also be taken as an independent restore point. It is optional, not a
+prerequisite.
 
 ### 6.4 Catalogue the schema before starting the application
 
@@ -841,7 +847,8 @@ The report after Stage 7 should cover:
 3. **The `flyway_schema_history` contents**, quoted from the verification database.
 4. **Production deployment steps**, following the
    [production deployment runbook](#production-deployment-runbook): the single-instance maintenance deploy,
-   the backup, the guarded drop of the empty history table, and the post-deploy manual workflow checks.
+   the optional precautions, the guarded drop of the empty history table, and the post-deploy manual workflow
+   checks.
 5. **Rollback plan**, which is straightforward because the only production change is one added table:
    revert to the previous image, and optionally `DROP TABLE flyway_schema_history`.
 6. **Outstanding items**, namely the `ddl-auto=validate` follow-up, the Flyway/MySQL version ceiling, the
@@ -863,6 +870,18 @@ be followed by an operator during an explicitly approved maintenance window.
 `flyway_schema_history` table. The 22 existing application tables and all of their data, structure, indexes,
 foreign keys and `ENUM` definitions are left untouched. The database itself is never dropped or recreated.
 
+**Owner-confirmed data-loss position.** The owner of Smart Mess has explicitly confirmed that:
+
+- Smart Mess is **not currently in production use**.
+- Existing application **data may be lost**.
+- Starting from a **fresh database** would be acceptable.
+
+The chosen strategy is nevertheless the conservative one: **preserve the existing 22 application tables and
+their schema**, drop **only** the empty `flyway_schema_history` table, and let Flyway recreate and baseline
+it at version 0. The database is never dropped and the 22 application tables are never dropped. Because data
+loss is acceptable, a full schema-and-data backup with a restore test is **not** a mandatory blocker for this
+operation — see [Step 3 — Recommended precautions](#step-3-recommended-precautions-optional).
+
 > ### ⚠️ Authorization warning
 >
 > **The `DROP TABLE flyway_schema_history;` statement in step 5 is a destructive operation against a
@@ -871,10 +890,9 @@ foreign keys and `ENUM` definitions are left untouched. The database itself is n
 > It must be executed **only** after all of the following are true:
 >
 > 1. The operator has **explicit, written production authorization** for this specific change.
-> 2. A **verified, restorable backup** of the production database has been taken in step 3 and the backup has
->    been confirmed to restore cleanly.
-> 3. Steps 1–4 (pre-deployment checks and backup) have all been completed and reviewed.
-> 4. The verification queries in step 4 have confirmed the table **exists** and is **empty**.
+> 2. Steps 1–4 (pre-deployment checks, optional precautions, and the read-only inspection) have all been
+>    completed and reviewed.
+> 3. The verification queries in step 4 have confirmed the table **exists** and is **empty**.
 >
 > If any of these preconditions is unmet, **stop**. Do not run the `DROP`. Do not proceed past step 4.
 >
@@ -893,8 +911,9 @@ All checks must pass before the maintenance window is entered. If any check fail
 | 5 | No SQL migration is present yet | `ls backend/src/main/resources/db/migration/` | Only `.gitkeep`. **No `.sql` file.** The baseline must be a no-op migration-wise. |
 | 6 | Aiven MySQL privileges are sufficient | Confirm the application user can `CREATE TABLE` and `DROP TABLE` in the target schema | `CREATE` and `DROP` both granted. **Previously confirmed for `avnadmin`, but not rechecked during the documentation work — recheck the grants now.** If `DROP` is not granted, the approved remediation cannot be executed and the deployment must be rescheduled. |
 | 7 | Single instance is achievable | Render service instance count | Scaled to **1** instance for the window |
-| 8 | Backup tooling is available | `mysqldump` on the operator machine, or the Aiven console snapshot feature | A working path to produce a dump file |
-| 9 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged; expected to be a warning, not a failure |
+| 8 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged; expected to be a warning, not a failure |
+| 9 | *Optional:* schema-only export taken | `mysqldump --no-data` | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
+| 10 | *Optional:* Aiven snapshot taken | Aiven console | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
 
 ### Step 2 — Record the pre-change state
 
@@ -924,14 +943,21 @@ SHOW CREATE TABLE mess_settings;
 
 Save this output outside the repository. It is the reference for step 9's structural comparison.
 
-### Step 3 — Back up the production database
+### Step 3 — Recommended precautions (optional)
 
-Take a backup **and verify it is restorable** before continuing.
+**Neither of the precautions in this step is a deployment blocker.** The owner has confirmed that Smart Mess
+is not in production use, that existing application data may be lost, and that starting from a fresh database
+would be acceptable. The operation in step 5 drops only an **empty** metadata table and does not touch the 22
+application tables, so there is no application data at risk from the procedure itself.
 
-**Preferred — Aiven console snapshot.** In the Aiven console, take a snapshot of the `defaultdb` service.
-Record the snapshot ID. This is the fastest restore path if the change must be reverted.
+Taking a precaution is still cheap insurance against an unforeseen outcome, and it costs minutes. It is
+recommended, not required.
 
-**Required — logical dump.** Produce a full dump from the operator machine:
+#### Precaution A — Schema-only export (recommended)
+
+A schema-only export captures the structure of all 22 application tables without any data. It is the
+recommended precaution because it is fast, small, and is sufficient to re-create the schema if the existing
+tables are ever lost.
 
 ```bash
 mysqldump \
@@ -939,31 +965,41 @@ mysqldump \
   --port=<aiven-port> \
   --user=<app-user> \
   --password \
-  --databases defaultdb \
+  --no-data \
   --routines \
   --triggers \
-  --events \
-  --single-transaction \
   --set-gtid-purged=OFF \
-  > smart_mess_prod_backup_YYYYMMDD_HHMM.sql
+  > smart_mess_prod_schema_YYYYMMDD_HHMM.sql
+```
+
+Verify it was produced:
+
+```bash
+ls -lh smart_mess_prod_schema_YYYYMMDD_HHMM.sql
+grep -c "^CREATE TABLE" smart_mess_prod_schema_YYYYMMDD_HHMM.sql   # expect 22 or 23
 ```
 
 > Do not paste passwords or connection URLs into chat, ticket systems or source control. Use `--password`
 > without a value so the client prompts interactively, or use `--defaults-extra-file` with a file outside the
 > repository whose permissions are restricted.
 
-**Verify the backup before proceeding.**
+**A full schema-and-data backup with a restore test is not required.** It remains a reasonable option for an
+operator who prefers maximum assurance, and it is trivially produced by removing `--no-data` from the command
+above. It is simply not a gate on this deployment.
 
-```bash
-ls -lh smart_mess_prod_backup_YYYYMMDD_HHMM.sql
-grep -c "^CREATE TABLE" smart_mess_prod_backup_YYYYMMDD_HHMM.sql   # expect 22 or 23
-grep -c "^INSERT INTO" smart_mess_prod_backup_YYYYMMDD_HHMM.sql     # expect > 0 for a data backup
-```
+#### Precaution B — Aiven snapshot (optional)
 
-A schema-only dump (no `INSERT`) is **not** an acceptable backup for this procedure, even though the
-application is not actively used. The dump must be restorable as-is.
+An Aiven console snapshot of the `defaultdb` service is a fast restore path if the change ever has to be
+undone. It is **optional** for the same reason as Precaution A. Record the snapshot ID if one is taken.
 
-> **Only after the backup exists and has been verified may the operator continue to step 4.**
+#### If no precaution is taken
+
+Proceeding without either precaution is acceptable under the owner's confirmed data-loss position. In that
+case the recovery path if the procedure goes wrong is to recreate the schema from scratch — which the owner
+has confirmed is acceptable — or to restore from a snapshot taken at some later point.
+
+> **The operator may proceed to step 4 once the pre-deployment checks in step 1 have passed and the
+> authorization in the warning block above is in place.**
 
 ### Step 4 — Inspect the existing history table (read-only)
 
@@ -1001,13 +1037,22 @@ SHOW CREATE TABLE flyway_schema_history;
 ### Step 5 — Drop ONLY the empty history table
 
 > **⚠️ This step executes a `DROP TABLE` against the production database. Do not run it without the explicit
-> authorization and the verified backup described at the top of this runbook.**
+> production authorization described at the top of this runbook, and without the step 4 checks confirming the
+> table exists and contains zero rows.**
 
 Run **only** this statement. It drops one table and nothing else.
 
 ```sql
 DROP TABLE `flyway_schema_history`;
 ```
+
+> **The 22 application tables must never be dropped as part of this plan.** Do not run `DROP TABLE` against any
+> application table, and do not run `DROP DATABASE` or `DROP SCHEMA`. The chosen strategy preserves the
+> existing application tables and their schema; only Flyway's own empty metadata table is removed.
+>
+> The owner's confirmation that data loss is acceptable does **not** extend the scope of this operation. It
+> relaxes the backup precaution (step 3) — it does not authorise dropping the application tables, and it does
+> not change the baseline strategy.
 
 > **⚠️ Important: `IF EXISTS` is NOT an emptiness guard.**
 >
@@ -1190,9 +1235,10 @@ SQL migration; see [Failure handling](#failure-handling) for that case, which is
 
 3. No application data is lost, because no existing table was modified.
 
-**To roll back to a pre-change snapshot** (only if the application data itself became corrupted by an
-unrelated cause): restore the Aiven snapshot or the logical dump from step 3. This is a full-database
-operation and requires its own authorization.
+**To roll back to a pre-change snapshot** (only if the schema itself became corrupted by an unrelated cause):
+restore the Aiven snapshot or the schema-only export from step 3, if one was taken. This is a full-database
+operation and requires its own authorization. If no precaution was taken, the fallback is to recreate the
+schema from scratch, which the owner has confirmed is acceptable.
 
 > **Important:** the rollback above undoes the *baseline*. It cannot undo a partially executed SQL
 > migration, because MySQL DDL is not transactional and the partially applied changes are already committed
@@ -1207,7 +1253,7 @@ operation and requires its own authorization.
 | Flyway logs `Found non-empty schema(s) ...` but no baseline row exists | The history table was absent but the schema was detected as non-empty by another path, or `baseline-on-migrate` did not apply | Stop. Confirm `SPRING_PROFILES_ACTIVE=prod` and that the prod properties file was actually loaded (check the Spring Boot `--debug` condition report). |
 | Startup fails with `SchemaManagementException` or a `validate` error | The `prod` profile did not activate, so Hibernate ran with `ddl-auto=update` or `validate` | Stop. Confirm profile activation. Revert the deploy if needed. |
 | Startup fails with `Brevo API key is required.` | **Pre-existing, unrelated to Flyway.** The baseline already succeeded by this point. | See [Known follow-up work](#known-follow-up-work). Either set `BREVO_API_KEY` or treat the failure as pre-existing — but do **not** treat it as a Flyway failure. |
-| A migration failed partway and the schema is in an inconsistent state | **MySQL DDL is not transactional** — the statements that ran before the failure are already committed, and no rollback occurred | **Do not run `flyway repair` first.** Follow the [partial DDL recovery procedure](#partial-ddl-recovery-procedure) below: inspect the schema, correct it manually or restore from the step 3 backup, and only then realign the history metadata. Never use `flyway clean`. |
+| A migration failed partway and the schema is in an inconsistent state | **MySQL DDL is not transactional** — the statements that ran before the failure are already committed, and no rollback occurred | **Do not run `flyway repair` first.** Follow the [partial DDL recovery procedure](#partial-ddl-recovery-procedure) below: inspect the schema, correct it manually or restore from a schema export or snapshot if one was taken, and only then realign the history metadata. Never use `flyway clean`. |
 | A migration failed with a checksum mismatch | An applied migration file was edited | Restore the original file content. `validate-on-migrate=true` deliberately blocks startup here. |
 | A migration is recorded as failed in the history table (`success = 0`) | The migration errored after the history row was written | The schema must be inspected and corrected **first** (see below). Only after the schema is confirmed correct should `flyway repair` be run to remove the failed entry. |
 
@@ -1236,14 +1282,13 @@ migrations that were never actually applied.
 #### Step 1 — Stop and assess
 
 1. Stop the deploy. Do not let the application retry, and do not start a second instance.
-2. Take an immediate second backup of the current (possibly damaged) state, so the damage is preserved for
-   diagnosis:
+2. Take an immediate export of the current (possibly damaged) state, so the damage is preserved for
+   diagnosis. A schema-only export is sufficient for this purpose:
 
    ```bash
    mysqldump --host=<aiven-host> --port=<aiven-port> --user=<app-user> --password \
-     --databases defaultdb --routines --triggers --events --single-transaction \
-     --set-gtid-purged=OFF \
-     > smart_mess_damaged_state_YYYYMMDD_HHMM.sql
+     --no-data --routines --triggers --set-gtid-purged=OFF \
+     > smart_mess_damaged_schema_YYYYMMDD_HHMM.sql
    ```
 
 3. Identify the failing migration from the application log and read its full SQL content.
@@ -1284,11 +1329,11 @@ Choose one of the following:
   is the correct choice when the missing change is small, well understood, and verifiable. Write the
   corrective statements explicitly; do not re-run the original migration file blindly, because its statements
   are not idempotent and re-running the ones that already succeeded will fail or corrupt the schema.
-- **Restore from backup.** Restore the step 3 backup (or the Aiven snapshot) and re-apply the deployment from
-  the beginning. This is the correct choice when the partial state cannot be confidently reconciled, when the
-  migration contained destructive statements, or when data was written to the half-migrated schema. Restoring
-  discards any application data written after the backup, which is acceptable only because the application is
-  not actively used in production — confirm that assumption before restoring.
+- **Restore from a schema export or snapshot.** Restore the schema-only export or the Aiven snapshot from step
+  3, if one was taken, and re-apply the deployment from the beginning. This is the correct choice when the
+  partial state cannot be confidently reconciled, when the migration contained destructive statements, or when
+  data was written to the half-migrated schema. A schema-only export restores the structure; recreating the
+  application data afterwards is acceptable because the application is not actively used in production.
 - **Revert to the previous image first.** If the migration is not yet needed, revert the deploy, correct or
   restore the schema, and re-apply later under a fresh, reviewed plan.
 
@@ -1328,8 +1373,8 @@ number of migrations that have genuinely been applied.
 - **MySQL DDL is not transactional.** A failed migration leaves partial changes applied, and those changes are
   already committed — MySQL auto-commits each DDL statement, so there is nothing to roll back. Correct the
   schema first, then realign the history metadata; `flyway repair` alone does **not** undo the DDL. See
-  [Partial DDL recovery procedure](#partial-ddl-recovery-procedure). Always back up immediately before
-  applying a migration to production.
+  [Partial DDL recovery procedure](#partial-ddl-recovery-procedure). Take a fresh schema export before
+  applying any real SQL migration to production.
 - **Never enable `flyway clean`.** It drops every object in the schema — all 22 application tables and all
   data — and is not a recovery mechanism. `spring.flyway.clean-disabled=true` is set in the production
   configuration specifically to prevent this.
@@ -1357,8 +1402,8 @@ with a recorded decision.
 
 | # | Item | Status | How to resolve |
 |---|------|--------|----------------|
-| B1 | **Explicit production authorization for the `DROP TABLE flyway_schema_history` in runbook step 5** | ☐ Outstanding | Obtain written authorization from the owner of the production database. This document does not confer it. Without it, stop before step 5. |
-| B2 | **A verified, restorable backup of the production database** | ☐ Outstanding | Runbook step 3. Confirm the dump contains `CREATE TABLE` *and* `INSERT INTO` statements and that a restore has been tested. |
+| B1 | **Explicit production authorization for the `DROP TABLE flyway_schema_history` in runbook step 5** | ☐ Outstanding | Obtain written authorization from the owner of the production database. This document does not confer it. Without it, stop before step 5. **This remains mandatory.** |
+| B2 | ~~A verified, restorable backup of the production database~~ → **Optional precaution: schema-only export and/or Aiven snapshot** | ➖ **No longer a blocker — optional** | The owner has confirmed Smart Mess is not in production use, that existing data may be lost, and that a fresh database is acceptable. A full schema-and-data backup with a restore test is therefore **not required**. Runbook step 3 documents a **schema-only export** (`mysqldump --no-data`) and an **Aiven snapshot** as recommended but optional precautions. Neither gates the deployment. |
 | B3 | **`SPRING_PROFILES_ACTIVE=prod` confirmed in Render** | ☑ **Previously confirmed** — final pre-deployment recheck required | This was confirmed manually in Render at an earlier point. It was **not** rechecked during the documentation work that produced this plan, and it cannot be verified from the repository. **Recheck immediately before the window**, because the value may have changed since. If it is unset, the `prod` properties file never loads and Flyway stays disabled in production. |
 | B4 | **Aiven MySQL privileges confirmed for `CREATE TABLE` and `DROP TABLE`** | ☑ **Previously confirmed** — final pre-deployment recheck required | The `avnadmin` user was previously confirmed to hold both `CREATE` and `DROP` privileges. This was **not** rechecked during the documentation work that produced this plan. **Recheck the grants immediately before the window**. If `DROP` is not granted, the approved remediation cannot run and the deployment must be rescheduled. |
 | B5 | **`BREVO_API_KEY` present in the Render environment** | ☐ Outstanding | The application fails to start without it. The failure occurs *after* a successful Flyway baseline, so it is safe — but it will leave the service down and the deploy will appear to have failed. Confirm the secret exists before opening the window. |
@@ -1371,15 +1416,16 @@ with a recorded decision.
 | V1 | History table exists before the drop | One row from `SHOW TABLES LIKE 'flyway_schema_history'` | ☐ |
 | V2 | History table is empty before the drop | `SELECT COUNT(*) ... FROM flyway_schema_history` = `0` | ☐ |
 | V3 | History table absent after the drop | `SHOW TABLES LIKE 'flyway_schema_history'` returns zero rows | ☐ |
-| V4 | Application tables untouched by the drop | 22 tables, matching the step 2 capture | ☐ |
+| V4 | **Only** the history table was dropped — the 22 application tables are all still present | `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name NOT LIKE 'flyway%'` = `22`, matching the step 2 capture | ☐ |
 | V5 | Baseline succeeds at startup | Log line `Successfully baselined schema with version: 0` | ☐ |
 | V6 | Exactly one history row | Exactly one row with `type='BASELINE'`, `version='0'`, `success=1` (expected: `installed_rank=1`, `description='pre-flyway schema'`, `script=NULL`, `checksum=NULL`) | ☐ |
 | V7 | No SQL migration was applied | `SELECT COUNT(*) ... WHERE type='SQL'` = `0` | ☐ |
 | V8 | No failed history rows | `SELECT COUNT(*) ... WHERE success=0` = `0` | ☐ |
 | V9 | Schema structurally unchanged | `SHOW CREATE TABLE` output for `menu_intelligence_analysis_runs` and `mess_settings` byte-identical to the step 2 capture; `ENUM` columns and `analysis_period_days` intact | ☐ |
-| V10 | Data intact | Row counts match the step 2 capture (allowing for the pre-existing `DemoDataLoader` `mess_settings` insert) | ☐ |
+| V10 | Data intact | Row counts match the step 2 capture (allowing for the pre-existing `DemoDataLoader` `mess_settings` insert). Data loss is acceptable under the owner's confirmed position, but unexpected loss still indicates a problem. | ☐ |
 | V11 | Manual workflow checks pass | Owner login, mess creation, customer registration/approval, menu publish and meal response, bill generation and payment, Menu Insights rendering | ☐ |
 | V12 | Normal scaling restored and redeploy is a clean no-op | History still holds exactly one row; Flyway reports "up to date. No migration necessary." | ☐ |
+| V13 | *Optional:* schema-only export and/or Aiven snapshot taken | Not required. If taken, the export is present and shows `CREATE TABLE` for all 22 application tables. | ☐ |
 
 ### Accepted risks — recorded, not blocking
 
@@ -1389,7 +1435,7 @@ with a recorded decision.
 | R2 | **`MenuIntelligenceGeminiIT` fails** with `Google GenAI project-id must be set!` because `GEMINI_API_KEY` is unset. Proven pre-existing by reproducing the identical failure on code with no Flyway test change. | Accepted. The test is not part of the deployment gate and CI runs with `-DskipTests`. Not a regression. |
 | R3 | **CI skips tests** — the workflow runs `mvn --batch-mode clean package -DskipTests`, so the Flyway change has no automated signal. | Accepted for this phase. Adding `mvn verify` is a separate follow-up. |
 | R4 | **`ddl-auto=validate` is not used in production** — Hibernate performs no schema validation, so an unintended schema drift would not be caught at startup. | Accepted. `validate` is blocked by the MySQL `ENUM` type-mapping divergence; see [Known follow-up work](#known-follow-up-work). |
-| R5 | **MySQL DDL is not transactional** — a failed migration leaves partial changes applied, and those changes are committed. | Accepted with the mitigation in the runbook's [partial DDL recovery procedure](#partial-ddl-recovery-procedure): inspect the schema, correct it manually or restore from the step 3 backup, and only then realign the history metadata. `flyway repair` fixes Flyway's metadata only — it does not reverse partially executed DDL. Never `flyway clean`. |
+| R5 | **MySQL DDL is not transactional** — a failed migration leaves partial changes applied, and those changes are committed. | Accepted with the mitigation in the runbook's [partial DDL recovery procedure](#partial-ddl-recovery-procedure): inspect the schema, correct it manually or restore from a schema export or snapshot if one was taken, and only then realign the history metadata. `flyway repair` fixes Flyway's metadata only — it does not reverse partially executed DDL. Never `flyway clean`. |
 
 ### Current readiness verdict
 
@@ -1400,15 +1446,19 @@ with a recorded decision.
 > row with zero SQL migrations applied and a byte-identical structural diff for all 22 application tables.
 >
 > The remaining gap is **operational, not technical**: the procedure requires a destructive `DROP TABLE`
-> against the production database, and that requires (B1) explicit authorization and (B2) a verified backup,
-> neither of which can be produced from the repository. B5 and B6 must also be confirmed before the window
-> opens.
+> against the production database, and that requires **(B1) explicit production authorization**, which cannot
+> be produced from the repository. B5 and B6 must also be confirmed before the window opens.
+>
+> **(B2) is no longer a blocker.** The owner has confirmed that Smart Mess is not in production use, that
+> existing application data may be lost, and that starting from a fresh database is acceptable. A full
+> schema-and-data backup with a restore test is therefore not required. A schema-only export and an Aiven
+> snapshot remain available as recommended, optional precautions in runbook step 3.
 >
 > B3 and B4 were confirmed earlier (the `prod` profile is set in Render, and `avnadmin` holds `CREATE` and
 > `DROP`), but neither was rechecked while this plan was written. Both require a **final recheck immediately
 > before the window**, because the value may have changed since.
 >
-> The rollout must not be marked ready while B1 and B2 remain unresolved. B3, B4, B5 and B6 must be rechecked
+> The rollout must not be marked ready while **B1** remains unresolved. B3, B4, B5 and B6 must be rechecked
 > or confirmed on the day.
 
 ---
