@@ -696,10 +696,13 @@ export DB_URL="jdbc:mysql://localhost:3306/smart_mess_baseline_test"
 export DB_USERNAME=root
 export DB_PASSWORD="<local-root-password>"
 export JWT_SECRET="<placeholder-of-sufficient-length>"
-export BREVO_API_KEY=""
 export MAIL_FROM="smartmess.app@gmail.com"
 export FRONTEND_URL="http://localhost:5173"
 export APP_TIME_ZONE="Asia/Kolkata"
+
+# Optional. The application starts without it; email delivery stays
+# unavailable until a valid key is set.
+export BREVO_API_KEY=""
 
 java -jar target/backend-0.0.1-SNAPSHOT.jar
 ```
@@ -852,7 +855,9 @@ The report after Stage 7 should cover:
 5. **Rollback plan**, which is straightforward because the only production change is one added table:
    revert to the previous image, and optionally `DROP TABLE flyway_schema_history`.
 6. **Outstanding items**, namely the `ddl-auto=validate` follow-up, the Flyway/MySQL version ceiling, the
-   `BREVO_API_KEY` and `GEMINI_API_KEY` credential issues, and the future licensing migration.
+   `GEMINI_API_KEY` integration-test credential issue, the mandatory `FRONTEND_URL` production configuration,
+   and the future licensing migration. The Brevo startup requirement has been resolved and is no longer
+   outstanding.
 
 ### Approval gate
 
@@ -911,9 +916,11 @@ All checks must pass before the maintenance window is entered. If any check fail
 | 5 | No SQL migration is present yet | `ls backend/src/main/resources/db/migration/` | Only `.gitkeep`. **No `.sql` file.** The baseline must be a no-op migration-wise. |
 | 6 | Aiven MySQL privileges are sufficient | Confirm the application user can `CREATE TABLE` and `DROP TABLE` in the target schema | `CREATE` and `DROP` both granted. **Previously confirmed for `avnadmin`, but not rechecked during the documentation work — recheck the grants now.** If `DROP` is not granted, the approved remediation cannot be executed and the deployment must be rescheduled. |
 | 7 | Single instance is achievable | Render service instance count | Scaled to **1** instance for the window |
-| 8 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged; expected to be a warning, not a failure |
-| 9 | *Optional:* schema-only export taken | `mysqldump --no-data` | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
-| 10 | *Optional:* Aiven snapshot taken | Aiven console | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
+| 8 | **`FRONTEND_URL` is set to the real deployed frontend URL** | Inspect the Render service environment for `FRONTEND_URL` | **Mandatory.** A real `https://` origin for the deployed frontend. **Not** `http://localhost:5173`, **not** a placeholder, **not** empty. An unset value fails application startup with an unresolved-placeholder error. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). |
+| 9 | The known MySQL version warning is understood | See [Known compatibility concern](#known-compatibility-concern-flyway-1172-and-mysql-8411) | Acknowledged; expected to be a warning, not a failure |
+| 10 | *Optional:* schema-only export taken | `mysqldump --no-data` | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
+| 11 | *Optional:* Aiven snapshot taken | Aiven console | **Not required.** Recommended as a precaution, not a blocker. See [Step 3](#step-3-recommended-precautions-optional). |
+| 12 | *Optional:* `BREVO_API_KEY` set | Inspect the Render service environment | **Not required.** The application starts without it and email delivery is simply unavailable. Set a valid key if email should work. See [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). |
 
 ### Step 2 — Record the pre-change state
 
@@ -1115,9 +1122,12 @@ SELECT COUNT(*) AS application_tables
    The baseline message appears **only** if the history table was absent at startup — which is exactly the
    state step 5 creates.
 5. **A startup failure after the baseline is safe.** Flyway performs the baseline before Hibernate starts, and
-   Hibernate runs with `ddl-auto=none`, so no existing table is touched by a failed boot. See
-   [Known follow-up work](#known-follow-up-work) for the pre-existing `BREVO_API_KEY` failure, which occurs
-   *after* a successful Flyway baseline.
+   Hibernate runs with `ddl-auto=none`, so no existing table is touched by a failed boot.
+6. **The application must also start successfully.** The baseline alone is not sufficient — the service must
+   reach "Started BackendApplication". A missing `FRONTEND_URL` fails startup *after* the baseline has already
+   succeeded, leaving the service down while the database work succeeded. That is the same misleading
+   situation the removed Brevo requirement used to cause, so confirm the startup completed, not just that the
+   baseline was logged.
 
 ### Step 7 — Verify the version-0 baseline record
 
@@ -1252,7 +1262,8 @@ schema from scratch, which the owner has confirmed is acceptable.
 | Flyway logs `Unable to baseline schema history table ... as it already exists, and is empty` | Step 5 was skipped, or the table was recreated between step 5 and startup | Stop the deploy, re-run step 4 to confirm the table is still empty, re-run step 5, redeploy. **Do not** manually insert a baseline row. |
 | Flyway logs `Found non-empty schema(s) ...` but no baseline row exists | The history table was absent but the schema was detected as non-empty by another path, or `baseline-on-migrate` did not apply | Stop. Confirm `SPRING_PROFILES_ACTIVE=prod` and that the prod properties file was actually loaded (check the Spring Boot `--debug` condition report). |
 | Startup fails with `SchemaManagementException` or a `validate` error | The `prod` profile did not activate, so Hibernate ran with `ddl-auto=update` or `validate` | Stop. Confirm profile activation. Revert the deploy if needed. |
-| Startup fails with `Brevo API key is required.` | **Pre-existing, unrelated to Flyway.** The baseline already succeeded by this point. | See [Known follow-up work](#known-follow-up-work). Either set `BREVO_API_KEY` or treat the failure as pre-existing — but do **not** treat it as a Flyway failure. |
+| Startup fails with `Could not resolve placeholder 'FRONTEND_URL'` | **`FRONTEND_URL` is not set in the Render environment.** It has no default in `application-prod.properties`, so the placeholder cannot be resolved. The baseline already succeeded by this point. | Set `FRONTEND_URL` to the real deployed frontend URL and redeploy. See [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). Do **not** treat this as a Flyway failure. |
+| Startup fails with `Brevo API key is required.` | This message can no longer occur. The startup requirement was removed; the key is now validated per send. | No action — see [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). If email is not working at runtime, the log will show a caught `EmailConfigurationException` instead, which does **not** affect startup. |
 | A migration failed partway and the schema is in an inconsistent state | **MySQL DDL is not transactional** — the statements that ran before the failure are already committed, and no rollback occurred | **Do not run `flyway repair` first.** Follow the [partial DDL recovery procedure](#partial-ddl-recovery-procedure) below: inspect the schema, correct it manually or restore from a schema export or snapshot if one was taken, and only then realign the history metadata. Never use `flyway clean`. |
 | A migration failed with a checksum mismatch | An applied migration file was edited | Restore the original file content. `validate-on-migrate=true` deliberately blocks startup here. |
 | A migration is recorded as failed in the history table (`success = 0`) | The migration errored after the history row was written | The schema must be inspected and corrected **first** (see below). Only after the schema is confirmed correct should `flyway repair` be run to remove the failed entry. |
@@ -1406,8 +1417,9 @@ with a recorded decision.
 | B2 | ~~A verified, restorable backup of the production database~~ → **Optional precaution: schema-only export and/or Aiven snapshot** | ➖ **No longer a blocker — optional** | The owner has confirmed Smart Mess is not in production use, that existing data may be lost, and that a fresh database is acceptable. A full schema-and-data backup with a restore test is therefore **not required**. Runbook step 3 documents a **schema-only export** (`mysqldump --no-data`) and an **Aiven snapshot** as recommended but optional precautions. Neither gates the deployment. |
 | B3 | **`SPRING_PROFILES_ACTIVE=prod` confirmed in Render** | ☑ **Previously confirmed** — final pre-deployment recheck required | This was confirmed manually in Render at an earlier point. It was **not** rechecked during the documentation work that produced this plan, and it cannot be verified from the repository. **Recheck immediately before the window**, because the value may have changed since. If it is unset, the `prod` properties file never loads and Flyway stays disabled in production. |
 | B4 | **Aiven MySQL privileges confirmed for `CREATE TABLE` and `DROP TABLE`** | ☑ **Previously confirmed** — final pre-deployment recheck required | The `avnadmin` user was previously confirmed to hold both `CREATE` and `DROP` privileges. This was **not** rechecked during the documentation work that produced this plan. **Recheck the grants immediately before the window**. If `DROP` is not granted, the approved remediation cannot run and the deployment must be rescheduled. |
-| B5 | **`BREVO_API_KEY` present in the Render environment** | ☐ Outstanding | The application fails to start without it. The failure occurs *after* a successful Flyway baseline, so it is safe — but it will leave the service down and the deploy will appear to have failed. Confirm the secret exists before opening the window. |
+| B5 | ~~**`BREVO_API_KEY` present in the Render environment**~~ → **No longer required for startup** | ☑ **Resolved — not a deployment blocker** | The startup requirement has been removed. `EmailServiceImpl` no longer fails at construction when the key is missing or blank; the key is validated before each send instead, so the application starts with or without it. **Email delivery remains unavailable without a valid key** — sends fail with a clear `EmailConfigurationException` that the existing callers catch and log, so the surrounding business operation still succeeds. See [Resolved issue: Brevo startup requirement](#resolved-issue-the-brevo-startup-requirement-has-been-removed). Setting a valid `BREVO_API_KEY` in Render is still recommended so that email actually works, but it no longer gates the deployment. |
 | B6 | **Single-instance scaling confirmed for the window** | ☐ Outstanding | Scale the backend to one instance so no two instances run Flyway concurrently. |
+| B7 | **`FRONTEND_URL` set to the real deployed frontend URL in the Render environment** | ☐ Outstanding | **Mandatory.** `application-prod.properties` sets `app.frontend.url=${FRONTEND_URL}` with **no default**, so an unset or placeholder value fails application startup with an unresolved-placeholder error. It must be the real deployed frontend origin (for example `https://<the deployed frontend host>`), not `http://localhost:5173` and not a placeholder. Registration and password-reset links are built from this value — see [Mandatory production configuration: `FRONTEND_URL`](#mandatory-production-configuration-frontend_url). |
 
 ### Verification items — checked during the deployment window
 
@@ -1426,6 +1438,9 @@ with a recorded decision.
 | V11 | Manual workflow checks pass | Owner login, mess creation, customer registration/approval, menu publish and meal response, bill generation and payment, Menu Insights rendering | ☐ |
 | V12 | Normal scaling restored and redeploy is a clean no-op | History still holds exactly one row; Flyway reports "up to date. No migration necessary." | ☐ |
 | V13 | *Optional:* schema-only export and/or Aiven snapshot taken | Not required. If taken, the export is present and shows `CREATE TABLE` for all 22 application tables. | ☐ |
+| V14 | **The application started successfully, not just the baseline** | Log line `Started BackendApplication` and the service responding. A successful baseline alone is not sufficient — a missing `FRONTEND_URL` fails startup *after* the baseline. | ☐ |
+| V15 | **The registration link points at the real deployed frontend** | Generate a customer registration link and confirm it starts with the deployed frontend origin from `FRONTEND_URL`, not `localhost:5173`. | ☐ |
+| V16 | *Optional:* email delivery works | Not required. If `BREVO_API_KEY` is set, trigger a password reset and confirm the email is sent. Without a key, the send is refused with a logged `EmailConfigurationException` and the application is unaffected. | ☐ |
 
 ### Accepted risks — recorded, not blocking
 
@@ -1436,6 +1451,7 @@ with a recorded decision.
 | R3 | **CI skips tests** — the workflow runs `mvn --batch-mode clean package -DskipTests`, so the Flyway change has no automated signal. | Accepted for this phase. Adding `mvn verify` is a separate follow-up. |
 | R4 | **`ddl-auto=validate` is not used in production** — Hibernate performs no schema validation, so an unintended schema drift would not be caught at startup. | Accepted. `validate` is blocked by the MySQL `ENUM` type-mapping divergence; see [Known follow-up work](#known-follow-up-work). |
 | R5 | **MySQL DDL is not transactional** — a failed migration leaves partial changes applied, and those changes are committed. | Accepted with the mitigation in the runbook's [partial DDL recovery procedure](#partial-ddl-recovery-procedure): inspect the schema, correct it manually or restore from a schema export or snapshot if one was taken, and only then realign the history metadata. `flyway repair` fixes Flyway's metadata only — it does not reverse partially executed DDL. Never `flyway clean`. |
+| R6 | **Email delivery is unavailable without a valid `BREVO_API_KEY`** — the startup requirement was removed, so the application runs without it, but every send is refused. Password-reset and customer-approval emails are therefore not delivered, while the surrounding business operation still succeeds. | Accepted. The application is not in production use, and a missing key no longer prevents startup. Set a valid `BREVO_API_KEY` in Render when email is needed. See [Resolved issue: the Brevo startup requirement has been removed](#resolved-issue-the-brevo-startup-requirement-has-been-removed). |
 
 ### Current readiness verdict
 
@@ -1447,19 +1463,26 @@ with a recorded decision.
 >
 > The remaining gap is **operational, not technical**: the procedure requires a destructive `DROP TABLE`
 > against the production database, and that requires **(B1) explicit production authorization**, which cannot
-> be produced from the repository. B5 and B6 must also be confirmed before the window opens.
+> be produced from the repository. **B6** (single-instance scaling) and the new **B7** (`FRONTEND_URL`) must
+> also be settled before the window opens.
 >
 > **(B2) is no longer a blocker.** The owner has confirmed that Smart Mess is not in production use, that
 > existing application data may be lost, and that starting from a fresh database is acceptable. A full
 > schema-and-data backup with a restore test is therefore not required. A schema-only export and an Aiven
 > snapshot remain available as recommended, optional precautions in runbook step 3.
 >
+> **(B5) is no longer a blocker.** The Brevo startup requirement has been removed. The application starts
+> without a `BREVO_API_KEY`; email delivery simply stays unavailable until a valid key is configured.
+>
+> **(B7) is a new, mandatory check.** `FRONTEND_URL` has no default in the production profile, so it must be
+> set to the real deployed frontend URL or the application will not start.
+>
 > B3 and B4 were confirmed earlier (the `prod` profile is set in Render, and `avnadmin` holds `CREATE` and
 > `DROP`), but neither was rechecked while this plan was written. Both require a **final recheck immediately
 > before the window**, because the value may have changed since.
 >
-> The rollout must not be marked ready while **B1** remains unresolved. B3, B4, B5 and B6 must be rechecked
-> or confirmed on the day.
+> The rollout must not be marked ready while **B1**, **B6** or **B7** remain unresolved. B3 and B4 must be
+> rechecked or confirmed on the day.
 
 ---
 
@@ -1505,30 +1528,70 @@ against an unchanged schema — were all exercised successfully. However:
 baseline message still appears. If the application fails to start because of this warning, stop and roll back
 per the runbook's rollback section rather than improvising.
 
-### Unrelated issue: `BREVO_API_KEY` is required at startup
+### Resolved issue: the Brevo startup requirement has been removed
 
-Every local application start currently exits with:
+The application previously refused to start without a Brevo API key:
 
 ```
 Brevo API key is required.
 ```
 
-This is thrown from the `EmailServiceImpl` constructor during bean creation, **after** Flyway has already
-completed successfully. It is:
+This was thrown from the `EmailServiceImpl` constructor during bean creation, **after** Flyway had already
+completed successfully. It was pre-existing and unrelated to Flyway, but it still left the service down after
+a successful baseline, which made a healthy deploy look failed.
 
-- **Pre-existing.** Reproduced identically at the commit that introduced the Flyway dependency, and on
-  branches without any Flyway change.
-- **Unrelated to Flyway.** The Flyway baseline and the `BREVO_API_KEY` failure are independent; the baseline
-  succeeds first.
-- **Not fixed in this phase.** Fixing it would require either supplying the secret or changing the
-  constructor's validation behaviour — both are out of scope for a documentation-only change and both carry
-  their own security considerations.
+**That requirement has now been removed.** `EmailServiceImpl` no longer throws at construction when the key is
+missing or blank. The key is validated immediately before each send instead, so:
 
-**Action for the operator.** Confirm `BREVO_API_KEY` is present in the Render environment before the
-maintenance window. If it is absent, the deploy will fail *after* a successful baseline — which is a safe
-failure mode, but it will leave the application down and will make the deploy look unsuccessful. Do not
-misdiagnose this as a Flyway failure. In the runbook's failure-handling table it is listed explicitly as
-pre-existing and unrelated.
+- **The application starts** with or without a `BREVO_API_KEY`.
+- **Email delivery remains unavailable** without a valid key. Each send raises an
+  `EmailConfigurationException` with a clear message naming the missing setting.
+- **Existing callers are unaffected.** All four email call sites already catch `RuntimeException` and log
+  the failure, so the surrounding business operation still succeeds: a customer stays approved, a password
+  reset request stays committed, and a queued email is recorded as failed rather than sent.
+
+The production placeholder was changed to `${BREVO_API_KEY:}` so an unset variable resolves to an empty value
+instead of failing to resolve.
+
+**Verification.** Covered by `EmailServiceImplTest` (construction with a null, empty and blank key; every send
+method failing clearly before any provider request; behaviour preserved when a key is configured) and by
+`BackendApplicationWithoutBrevoTests`, which loads the full application context with no Brevo credential and
+**without** mocking `EmailService` — so the real bean is proven to be constructible.
+
+**Action for the operator.** Setting a valid `BREVO_API_KEY` in Render is still recommended so that email
+actually works, but it is **no longer a deployment blocker**. It has been removed from the blockers table as
+**B5** and is listed as an optional check in runbook step 1.
+
+### Mandatory production configuration: `FRONTEND_URL`
+
+`application-prod.properties` sets:
+
+```properties
+app.frontend.url=${FRONTEND_URL}
+```
+
+There is **no default**, so if `FRONTEND_URL` is not set in the Render environment the placeholder cannot be
+resolved and the application **fails to start**. This is a mandatory value, unlike the Brevo key.
+
+It must be the **real deployed frontend origin** — for example `https://<the deployed frontend host>`. It must
+not be `http://localhost:5173`, which is the local-development default in `application.properties`, and it
+must not be a placeholder.
+
+**Why it matters.** The value is the base for every link the backend generates:
+
+| Consumer | Link built from it |
+|---|---|
+| [`MessRegistrationServiceImpl`](../../backend/src/main/java/com/smartmess/backend/service/impl/MessRegistrationServiceImpl.java) | `/customer/register?registrationCode=…` — the customer registration link the owner shares |
+| [`EmailServiceImpl`](../../backend/src/main/java/com/smartmess/backend/service/impl/EmailServiceImpl.java) | `/reset-password?token=…` — the password reset link |
+| [`EmailServiceImpl`](../../backend/src/main/java/com/smartmess/backend/service/impl/EmailServiceImpl.java) | `/customer/login` and `/customer/my-bills` or `/customer/mess-details` — the links inside approval and notification emails |
+
+A wrong or placeholder value produces links that point somewhere useless, so the application appears to work
+while registration and password reset are broken for real users.
+
+**Action for the operator.** Confirm `FRONTEND_URL` is set to the real deployed frontend URL in the Render
+environment before the maintenance window. This is tracked as **B7** in the blockers table and as a mandatory
+check in runbook step 1. It is unrelated to Flyway, and a failure here occurs *after* a successful baseline,
+so do not misdiagnose it as a Flyway failure.
 
 ### Unrelated issue: `MenuIntelligenceGeminiIT` requires a Google GenAI credential
 

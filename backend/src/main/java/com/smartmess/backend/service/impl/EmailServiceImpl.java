@@ -4,8 +4,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -13,16 +15,19 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import com.smartmess.backend.enums.NotificationType;
 import com.smartmess.backend.enums.UserRole;
+import com.smartmess.backend.exception.EmailConfigurationException;
 import com.smartmess.backend.service.EmailService;
 
 @Service
 public class EmailServiceImpl implements EmailService {
 
     private final RestClient brevoClient;
+    private final String apiKey;
     private final String mailFrom;
     private final String frontendUrl;
     private final int resetExpirationMinutes;
 
+    @Autowired
     public EmailServiceImpl(
             @Value("${app.mail.brevo.api-key}") String apiKey,
             @Value("${app.mail.from}") String mailFrom,
@@ -30,15 +35,12 @@ public class EmailServiceImpl implements EmailService {
             @Value("${app.password-reset.expiration-minutes:30}")
             int resetExpirationMinutes) {
 
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Brevo API key is required."
-            );
-        }
+        this(apiKey, mailFrom, frontendUrl, resetExpirationMinutes,
+                RestClient.builder(),
+                productionRequestFactory());
+    }
 
-        this.mailFrom = mailFrom;
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
-        this.resetExpirationMinutes = resetExpirationMinutes;
+    private static ClientHttpRequestFactory productionRequestFactory() {
 
         SimpleClientHttpRequestFactory requestFactory =
                 new SimpleClientHttpRequestFactory();
@@ -46,15 +48,63 @@ public class EmailServiceImpl implements EmailService {
         requestFactory.setConnectTimeout(5000);
         requestFactory.setReadTimeout(10000);
 
-        this.brevoClient = RestClient.builder()
+        return requestFactory;
+    }
+
+    /**
+     * Constructor used by tests to supply a prepared client builder.
+     *
+     * <p>The builder and the request factory are used exactly as the
+     * production constructor uses them. No behaviour differs between
+     * the two constructors.
+     */
+    EmailServiceImpl(
+            String apiKey,
+            String mailFrom,
+            String frontendUrl,
+            int resetExpirationMinutes,
+            RestClient.Builder clientBuilder,
+            ClientHttpRequestFactory requestFactory) {
+
+        /*
+         * The Brevo API key is optional at startup. Email delivery is
+         * an optional capability, so a missing key must not stop the
+         * application from starting. The key is validated before every
+         * send instead, so a misconfigured deployment fails clearly at
+         * the point of use rather than at startup.
+         */
+        this.apiKey = apiKey == null ? "" : apiKey.trim();
+        this.mailFrom = mailFrom;
+        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.resetExpirationMinutes = resetExpirationMinutes;
+
+        this.brevoClient = clientBuilder
                 .baseUrl("https://api.brevo.com/v3")
                 .requestFactory(requestFactory)
-                .defaultHeader("api-key", apiKey)
+                .defaultHeader(
+                        "api-key",
+                        this.apiKey
+                )
                 .defaultHeader(
                         "Accept",
                         MediaType.APPLICATION_JSON_VALUE
                 )
                 .build();
+    }
+
+    /**
+     * Checks that the Brevo API key is configured.
+     *
+     * @throws EmailConfigurationException when no API key is available
+     */
+    private void requireApiKey() {
+
+        if (apiKey.isBlank()) {
+            throw new EmailConfigurationException(
+                    "Email delivery is not configured. "
+                            + "Set BREVO_API_KEY to enable email delivery."
+            );
+        }
     }
 
     @Override
@@ -274,6 +324,13 @@ public class EmailServiceImpl implements EmailService {
             String subject,
             String textContent,
             String htmlContent) {
+
+        /*
+         * Validate before any provider request is made, so a missing
+         * key produces a clear configuration error instead of a
+         * provider authentication failure.
+         */
+        requireApiKey();
 
         Map<String, Object> payload = Map.of(
                 "sender", Map.of(

@@ -108,7 +108,9 @@ The `spring.ai.*` properties are declared in both `backend/src/main/resources/ap
 | `COMBINATION_MIN_FEEDBACK_SUBMISSIONS` | `5` | Overrides `app.menu-intelligence.combination-min-feedback-submissions`. |
 | `MENU_INTELLIGENCE_CRON` | `0 0 23 ? * SAT` | Overrides `app.menu-intelligence.scheduler.cron`. |
 
-Production additionally requires `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET`, `BREVO_API_KEY` and `FRONTEND_URL`, none of which have defaults.
+Production additionally requires `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `JWT_SECRET` and `FRONTEND_URL`, none of which have defaults.
+
+`BREVO_API_KEY` is **optional for startup**. It defaults to empty, so the application starts without it and every other feature keeps working. It is only required for actual email delivery: without a valid key, each send is refused with a logged configuration error and the surrounding business operation still succeeds. Set it when password-reset and customer-approval emails are needed. `FRONTEND_URL` remains mandatory, because it is the base for the customer registration and password-reset links.
 
 ### Request flow
 
@@ -386,12 +388,13 @@ Set the following environment variables in the terminal or IDE used to start the
 
 ```text
 LOCAL_DB_PASSWORD
-BREVO_API_KEY
 MAIL_FROM
 FRONTEND_URL
 ```
 
-Use your local database password, Brevo API key, verified sender address, and `http://localhost:5173` as the frontend URL.
+Use your local database password, verified sender address, and `http://localhost:5173` as the frontend URL.
+
+`BREVO_API_KEY` is optional locally too. The backend starts without it; only email delivery needs it. Add it when you want to exercise password-reset or customer-approval emails locally.
 
 For PowerShell, environment variables can be set for the current session:
 
@@ -539,9 +542,10 @@ DB_URL
 DB_USERNAME
 DB_PASSWORD
 JWT_SECRET
-BREVO_API_KEY
 FRONTEND_URL
 ```
+
+`FRONTEND_URL` must be the real deployed frontend origin, not `http://localhost:5173`. Customer registration and password-reset links are built from it.
 
 ### Optional production variables
 
@@ -553,6 +557,14 @@ APP_TIME_ZONE
 BILLING_AUTOMATION_ENABLED
 NOTIFICATION_EMAILS_ENABLED
 ```
+
+To enable email delivery, configure:
+
+```text
+BREVO_API_KEY=<your Brevo API key>
+```
+
+The application starts without it. Without a valid key, email delivery is unavailable: each send is refused with a logged configuration error, and the surrounding business operation still succeeds. `MAIL_FROM` must be a sender address verified in the same Brevo account.
 
 To enable payment checkout, configure:
 
