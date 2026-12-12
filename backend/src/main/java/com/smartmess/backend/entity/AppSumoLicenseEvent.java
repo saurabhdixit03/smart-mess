@@ -52,6 +52,10 @@ import lombok.Setter;
                                 "event_type",
                                 "event_created_at"
                         }
+                ),
+                @UniqueConstraint(
+                        name = "uk_appsumo_license_events_fingerprint",
+                        columnNames = "payload_fingerprint"
                 )
         },
         indexes = {
@@ -85,6 +89,18 @@ public class AppSumoLicenseEvent extends BaseEntity {
     @JoinColumn(name = "license_key_record_id")
     private AppSumoLicenseKey licenseKeyRecord;
 
+    /*
+     * The unmatched key record the event applies to.
+     *
+     * Nullable because most events reference a linked key record
+     * instead. An event that named a key which is not yet linked to a
+     * licence is linked here, so the event and its watermark are not
+     * lost.
+     */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "unmatched_license_key_record_id")
+    private AppSumoUnmatchedLicenseKey unmatchedLicenseKeyRecord;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "event_type", nullable = false, length = 20)
     private LicenseEventType eventType;
@@ -95,6 +111,24 @@ public class AppSumoLicenseEvent extends BaseEntity {
      */
     @Column(name = "event_priority", nullable = false)
     private Integer eventPriority;
+
+    /*
+     * The SHA-256 fingerprint of the exact raw webhook body.
+     *
+     * AppSumo retransmits a webhook byte for byte when it retries, so
+     * the fingerprint of a retry is identical to the fingerprint of
+     * the original delivery. The unique constraint over this column
+     * is the idempotency mechanism.
+     *
+     * The fingerprint works for an event that is not yet linked to a
+     * key record, which the key scoped constraint cannot do, because
+     * MySQL permits any number of NULL values in a unique index.
+     *
+     * This is a digest, never the payload. The raw body is never
+     * persisted.
+     */
+    @Column(name = "payload_fingerprint", length = 64)
+    private String payloadFingerprint;
 
     /*
      * AppSumo created_at, in milliseconds since the Unix epoch.

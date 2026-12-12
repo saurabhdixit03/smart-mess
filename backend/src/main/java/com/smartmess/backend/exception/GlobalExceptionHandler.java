@@ -53,6 +53,23 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(AppSumoAuthenticationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAppSumoAuthenticationException(
+            AppSumoAuthenticationException exception,
+            HttpServletRequest request) {
+
+        /*
+         * The signature or the timestamp was invalid. The request was
+         * not authenticated, which is distinct from a payload that
+         * could not be parsed after a valid signature was verified.
+         */
+        return failure(
+                HttpStatus.UNAUTHORIZED,
+                exception.getMessage(),
+                request
+        );
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationException(
             MethodArgumentNotValidException exception,

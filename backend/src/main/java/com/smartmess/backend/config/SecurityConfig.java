@@ -69,6 +69,13 @@ public class SecurityConfig {
                         )
                         .permitAll()
 
+                        // Signed AppSumo webhook
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/webhooks/appsumo"
+                        )
+                        .permitAll()
+
                         // Public mess information for registration
                         .requestMatchers(
                                 HttpMethod.GET,

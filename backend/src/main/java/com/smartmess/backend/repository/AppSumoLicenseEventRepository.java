@@ -34,4 +34,18 @@ public interface AppSumoLicenseEventRepository
     );
 
     long countByProcessingStatus(LicenseEventProcessingStatus processingStatus);
+
+    /*
+     * The idempotency lookup by exact body fingerprint.
+     *
+     * A retry carries an identical raw body, so it produces an
+     * identical fingerprint. This lookup covers events that are not
+     * yet linked to a key record, where the key scoped constraint
+     * cannot help.
+     */
+    Optional<AppSumoLicenseEvent> findByPayloadFingerprint(
+            String payloadFingerprint
+    );
+
+    boolean existsByPayloadFingerprint(String payloadFingerprint);
 }

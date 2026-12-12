@@ -109,8 +109,15 @@ public class AppSumoLicenseKey extends BaseEntity {
     /*
      * The key this key replaced, set on the NEW key during an upgrade
      * or downgrade. Null for the first key of a licence.
+     *
+     * The relationship is many to one rather than one to one. A key
+     * can be the predecessor of more than one replacement over its
+     * lifetime, for example when a customer downgrades and later
+     * upgrades back to the original tier, which issues a new key
+     * again. The migration declares a plain foreign key, and this
+     * mapping matches it.
      */
-    @OneToOne(fetch = FetchType.LAZY)
+    @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "prev_license_key_id")
     private AppSumoLicenseKey prevLicenseKey;
 

@@ -37,6 +37,17 @@ public interface AppSumoLicenseKeyRepository
     );
 
     /*
+     * True when another key record names this key as the key it
+     * replaced.
+     *
+     * This is how a superseded key is detected. Ordering the key
+     * records by their creation time is not reliable, because a
+     * replacement key is created in the same transaction as the key
+     * it replaces and both therefore share a creation timestamp.
+     */
+    boolean existsByPrevLicenseKey_AppSumoLicenseKeyId(Long keyId);
+
+    /*
      * Used inside a short transaction to read and update the per key
      * event ordering watermark so that concurrent webhook deliveries
      * cannot both win.

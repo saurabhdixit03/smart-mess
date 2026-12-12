@@ -198,7 +198,12 @@ CREATE TABLE appsumo_license_events (
     received_tier_code VARCHAR(50) NULL,
 
     -- True for AppSumo test webhooks.
-    is_test_event BOOLEAN NOT NULL DEFAULT FALSE,
+    --
+    -- BIT(1) is used because every boolean column in this schema is
+    -- a bit column. The MySQL BOOLEAN alias resolves to tinyint(1),
+    -- which would make this table the only one with a different
+    -- boolean storage type.
+    is_test_event BIT(1) NOT NULL DEFAULT b'0',
 
     -- Processing outcome of this delivery.
     processing_status ENUM(

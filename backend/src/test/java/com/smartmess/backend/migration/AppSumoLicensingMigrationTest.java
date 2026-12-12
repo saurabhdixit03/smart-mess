@@ -105,12 +105,22 @@ class AppSumoLicensingMigrationTest {
         /*
          * Drop the licensing tables so every test starts from the
          * same pre-migration state.
+         *
+         * The event ledger references both the key records and the
+         * unmatched key records, so it is dropped first. The foreign
+         * key checks are disabled because the licensing tables
+         * reference each other.
          */
+        jdbc.execute("SET FOREIGN_KEY_CHECKS=0");
+
         jdbc.execute("DROP TABLE IF EXISTS appsumo_oauth_states");
         jdbc.execute("DROP TABLE IF EXISTS appsumo_license_events");
         jdbc.execute("DROP TABLE IF EXISTS appsumo_license_keys");
+        jdbc.execute("DROP TABLE IF EXISTS appsumo_unmatched_license_keys");
         jdbc.execute("DROP TABLE IF EXISTS mess_licenses");
         jdbc.execute("DROP TABLE IF EXISTS flyway_schema_history");
+
+        jdbc.execute("SET FOREIGN_KEY_CHECKS=1");
 
         /*
          * Baseline the pre-existing schema at version 0, exactly as
@@ -132,10 +142,10 @@ class AppSumoLicensingMigrationTest {
         MigrateResult result = flyway.migrate();
 
         assertEquals(
-                1,
+                3,
                 result.migrationsExecuted,
-                "Exactly the V1 migration must be applied on top of "
-                        + "the version 0 baseline."
+                "Exactly the V1, V2 and V3 migrations must be applied "
+                        + "on top of the version 0 baseline."
         );
     }
 
@@ -556,6 +566,200 @@ class AppSumoLicensingMigrationTest {
                 table + "." + column + " must be a native MySQL enum, "
                         + "but was " + type + "."
         );
+    }
+
+    @Test
+    void theEventLedgerCarriesThePayloadFingerprintColumn() {
+
+        /*
+         * The fingerprint column carries the SHA-256 digest of the
+         * exact raw body. It is a digest, never the payload.
+         */
+        assertTrue(
+                hasColumn("appsumo_license_events", "payload_fingerprint"),
+                "The event ledger must carry the payload fingerprint."
+        );
+    }
+
+    @Test
+    void thePayloadFingerprintIsUnique() {
+
+        /*
+         * The unique constraint over the fingerprint is the
+         * idempotency mechanism. It works for an event that is not
+         * yet linked to a key record, which the key scoped
+         * constraint cannot do, because MySQL permits any number of
+         * NULL values in a unique index.
+         */
+        assertTrue(
+                hasUniqueIndex(
+                        "appsumo_license_events",
+                        "payload_fingerprint"
+                ),
+                "The payload fingerprint must be unique."
+        );
+    }
+
+    @Test
+    void thePayloadFingerprintColumnMatchesTheEntityMapping() {
+
+        /*
+         * Hibernate maps a String column to varchar, so the
+         * migration must use varchar as well. A char column would
+         * make the local schema and the production schema differ.
+         */
+        String type = jdbc.queryForObject(
+                "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ?",
+                String.class,
+                TEST_DATABASE,
+                "appsumo_license_events",
+                "payload_fingerprint"
+        );
+
+        assertEquals("varchar(64)", type);
+    }
+
+    @Test
+    void thePreviousKeyLinkIsNotUnique() {
+
+        /*
+         * A key can be the predecessor of more than one replacement
+         * over its lifetime, so the link must not be unique.
+         */
+        Integer uniqueCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ? AND NON_UNIQUE = 0",
+                Integer.class,
+                TEST_DATABASE,
+                "appsumo_license_keys",
+                "prev_license_key_id"
+        );
+
+        assertEquals(
+                0,
+                uniqueCount,
+                "The previous key link must not be unique."
+        );
+    }
+
+    @Test
+    void booleanColumnsUseTheSameStorageTypeAsTheExistingSchema() {
+
+        /*
+         * Every boolean column in this schema is a bit column, so
+         * the licensing tables must use the same storage type. The
+         * MySQL BOOLEAN alias resolves to tinyint(1), which would
+         * make this table the only one with a different boolean
+         * type.
+         */
+        String type = jdbc.queryForObject(
+                "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ?",
+                String.class,
+                TEST_DATABASE,
+                "appsumo_license_events",
+                "is_test_event"
+        );
+
+        assertEquals("bit(1)", type);
+    }
+
+    @Test
+    void theUnmatchedLicenseKeyTableExistsAndHoldsNoPlaintextKey() {
+
+        assertTrue(
+                tableExists("appsumo_unmatched_license_keys"),
+                "The unmatched license key table must exist."
+        );
+
+        assertTrue(
+                hasColumn(
+                        "appsumo_unmatched_license_keys",
+                        "key_lookup_hash"
+                ),
+                "The unmatched key must be held by its lookup hash."
+        );
+
+        assertFalse(
+                hasColumn(
+                        "appsumo_unmatched_license_keys",
+                        "license_key"
+                ),
+                "The unmatched key table must not hold a plaintext key."
+        );
+
+        assertTrue(
+                hasUniqueIndex(
+                        "appsumo_unmatched_license_keys",
+                        "key_lookup_hash"
+                ),
+                "The unmatched lookup hash must be unique."
+        );
+    }
+
+    @Test
+    void theEventLedgerLinksToTheUnmatchedKeyRecords() {
+
+        assertTrue(
+                hasColumn(
+                        "appsumo_license_events",
+                        "unmatched_license_key_record_id"
+                ),
+                "The event ledger must link to unmatched key records."
+        );
+
+        assertTrue(
+                hasForeignKey(
+                        "appsumo_license_events",
+                        "unmatched_license_key_record_id",
+                        "appsumo_unmatched_license_keys"
+                ),
+                "The unmatched key link must be a foreign key."
+        );
+    }
+
+    @Test
+    void theUnmatchedKeyWatermarkColumnsAreNullable() {
+
+        /*
+         * A null watermark means no event has been recorded for the
+         * unmatched key yet, so every event must be evaluated.
+         */
+        for (String column : List.of(
+                "last_event_created_at",
+                "last_event_rank")) {
+
+            String nullable = jdbc.queryForObject(
+                    "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+                            + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                            + "AND COLUMN_NAME = ?",
+                    String.class,
+                    TEST_DATABASE,
+                    "appsumo_unmatched_license_keys",
+                    column
+            );
+
+            assertEquals("YES", nullable);
+        }
+    }
+
+    @Test
+    void allThreeMigrationsAreRecordedAsApplied() {
+
+        List<String> applied = jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history "
+                        + "WHERE type = 'SQL' AND success = 1 "
+                        + "ORDER BY version",
+                String.class
+        );
+
+        assertTrue(applied.contains("1"), "V1 must be applied.");
+        assertTrue(applied.contains("2"), "V2 must be applied.");
+        assertTrue(applied.contains("3"), "V3 must be applied.");
     }
 
     private boolean tableExists(String table) {
