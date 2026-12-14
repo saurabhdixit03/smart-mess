@@ -10,8 +10,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.smartmess.backend.entity.AppSumoLicenseKey;
 import com.smartmess.backend.entity.AppSumoUnmatchedLicenseKey;
+import com.smartmess.backend.entity.MessLicense;
 import com.smartmess.backend.enums.LicenseEventType;
 import com.smartmess.backend.enums.LicenseKeyStatus;
+import com.smartmess.backend.enums.LicenseStatus;
 import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
 import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
 import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
@@ -144,11 +146,45 @@ public class AppSumoLicenseReconciliationServiceImpl
                 keyRecord.setKeyStatus(LicenseKeyStatus.DEACTIVATED);
 
                 keyRecord.setDeactivatedAt(LocalDateTime.now(clock));
+
+                revokeLicence(keyRecord);
             }
         }
 
         record.setReconciledAt(LocalDateTime.now(clock));
 
         return true;
+    }
+
+    /**
+     * Revokes the licence of a key that was deactivated.
+     *
+     * <p>The key record and the licence record have to agree. The
+     * licence is the commercial artefact the application reads, so a
+     * key that is deactivated while its licence stays active would
+     * leave a refunded licence usable.
+     *
+     * <p>The licence is only revoked when the key is still the
+     * current key of its licence. A deactivate for a key that an
+     * upgrade already replaced must not revoke the replacement. This
+     * is the same rule the webhook applies when it processes a
+     * deactivation directly.
+     */
+    private void revokeLicence(AppSumoLicenseKey keyRecord) {
+
+        boolean isCurrentKey = !keyRepository
+                .existsByPrevLicenseKey_AppSumoLicenseKeyId(
+                        keyRecord.getAppSumoLicenseKeyId()
+                );
+
+        if (!isCurrentKey) {
+            return;
+        }
+
+        MessLicense license = keyRecord.getMessLicense();
+
+        license.setLicenseStatus(LicenseStatus.DEACTIVATED);
+
+        license.setDeactivatedAt(LocalDateTime.now(clock));
     }
 }

@@ -127,7 +127,24 @@ public class AppSumoLicenseLinkServiceImpl
 
             AppSumoLicenseKey keyRecord = existing.get();
 
-            MessLicense linkedLicense = keyRecord.getMessLicense();
+            /*
+             * The licence is locked as well, after the key. The
+             * licence is the commercial artefact, and a webhook that
+             * revokes it writes the licence row. Without this lock
+             * the link could write a licence that is based on a key
+             * it read before that webhook committed.
+             *
+             * <p>The order is key, then licence, which is the order
+             * every other path uses.
+             */
+            MessLicense linkedLicense = licenseRepository
+                    .findByIdForUpdate(
+                            keyRecord.getMessLicense()
+                                    .getLicenseId()
+                    )
+                    .orElseThrow(() -> new BusinessException(
+                            "The licence could not be found."
+                    ));
 
             if (!linkedLicense.getMess().getMessId().equals(messId)) {
                 /*

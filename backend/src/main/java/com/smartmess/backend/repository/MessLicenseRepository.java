@@ -46,4 +46,23 @@ public interface MessLicenseRepository
     Optional<MessLicense> findByMess_MessIdForUpdate(
             @Param("messId") Long messId
     );
+
+    /*
+     * The locking lookup of one licence by its identifier.
+     *
+     * <p>Used when the licence is reached through its key, so that
+     * the licence row is locked after the key row. The webhook path
+     * writes the licence row, and a link that wrote a licence it had
+     * read without this lock could overwrite a revocation that the
+     * webhook committed in between.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT l
+            FROM MessLicense l
+            WHERE l.licenseId = :licenseId
+            """)
+    Optional<MessLicense> findByIdForUpdate(
+            @Param("licenseId") Long licenseId
+    );
 }

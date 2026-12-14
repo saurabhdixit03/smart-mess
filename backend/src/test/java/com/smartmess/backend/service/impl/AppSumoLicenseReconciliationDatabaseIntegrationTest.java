@@ -44,7 +44,9 @@ import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
 import com.smartmess.backend.repository.MessLicenseRepository;
 import com.smartmess.backend.scheduler.AppSumoLicenseReconciliationScheduler;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
+import com.smartmess.backend.service.AppSumoLicenseLinkService;
 import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkedLicense;
 import com.smartmess.backend.service.AppSumoWebhookService;
 
 import jakarta.persistence.EntityManager;
@@ -96,6 +98,9 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
 
     @Autowired
     private AppSumoLicenseReconciliationService reconciliationService;
+
+    @Autowired
+    private AppSumoLicenseLinkService linkService;
 
     @Autowired
     private AppSumoLicenseReconciliationScheduler scheduler;
@@ -369,6 +374,174 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
     }
 
     /**
+     * The second commit ordering of the same race.
+     *
+     * <p>Here the webhook commits its unmatched record first, and the
+     * licence is linked afterwards through the real link service, the
+     * path the account linking confirmation uses. The link commits,
+     * and its after commit attempt reconciles the unmatched record.
+     *
+     * <p>The deactivation must not be lost here either. The link
+     * creates the key with the status AppSumo reported, and the
+     * reconciliation has to replace it with the status of the event
+     * that the webhook recorded before the link.
+     */
+    @Test
+    void aDeactivateCommittedBeforeTheLinkIsNotLost() {
+
+        String licenseKey = UUID.randomUUID().toString();
+
+        /*
+         * The webhook commits first, so the unmatched record is
+         * visible to the link that follows.
+         */
+        deliver(deactivateBody(licenseKey, 2000L));
+
+        Long messId = newMess();
+
+        AppSumoLinkedLicense linked = linkService.link(
+                licenseKey,
+                messId,
+                "active",
+                null);
+
+        assertTrue(linked.linked());
+
+        AppSumoLicenseKey key = keyRepository
+                .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                .orElseThrow();
+
+        assertEquals(
+                LicenseKeyStatus.DEACTIVATED,
+                key.getKeyStatus(),
+                "The deactivation committed before the link must not be "
+                        + "lost. A refunded licence must not stay active."
+        );
+
+        assertEquals(
+                2000L,
+                key.getLastEventCreatedAt(),
+                "The unmatched watermark must be transferred to the "
+                        + "linked key."
+        );
+
+        /*
+         * The licence has to follow the key, otherwise the mess would
+         * keep an active licence for a refunded key.
+         */
+        MessLicense license = licenseRepository
+                .findByMess_MessId(messId)
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.DEACTIVATED,
+                license.getLicenseStatus(),
+                "The licence must follow the key into the deactivated "
+                        + "state."
+        );
+
+        assertNotNull(
+                unmatchedKeyRepository
+                        .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                        .orElseThrow()
+                        .getReconciledAt(),
+                "The unmatched record must be marked as reconciled."
+        );
+    }
+
+    /**
+     * A webhook that revokes the licence while a link is open must
+     * not be overwritten by the link.
+     *
+     * <p>The link creates the key and the licence, and it writes both
+     * with the status AppSumo reported. A deactivation that the
+     * webhook commits while the link is still open must survive it.
+     *
+     * <p>The link holds the key lock, so the webhook waits for it and
+     * then applies the event to the committed rows. The licence and
+     * the key have to agree at the end.
+     */
+    @Test
+    void aDeactivateCommittedWhileTheLinkIsOpenIsNotLost()
+            throws Exception {
+
+        String licenseKey = UUID.randomUUID().toString();
+
+        Long messId = newMess();
+
+        CountDownLatch linkStarted = new CountDownLatch(1);
+
+        CountDownLatch releaseLink = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        AtomicReference<Throwable> linkFailure =
+                new AtomicReference<>();
+
+        executor.submit(() -> {
+
+            try {
+                linkService.link(
+                        licenseKey,
+                        messId,
+                        "active",
+                        null);
+
+                linkStarted.countDown();
+
+                assertTrue(
+                        releaseLink.await(20, TimeUnit.SECONDS),
+                        "The link must be released."
+                );
+
+            } catch (Throwable throwable) {
+                linkFailure.set(throwable);
+            }
+        });
+
+        assertTrue(
+                linkStarted.await(20, TimeUnit.SECONDS),
+                "The link must commit."
+        );
+
+        /*
+         * The deactivation is delivered while the link is still
+         * running, so the webhook finds the linked key and revokes
+         * it.
+         */
+        deliver(deactivateBody(licenseKey, 2000L));
+
+        releaseLink.countDown();
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (linkFailure.get() != null) {
+            throw new IllegalStateException(linkFailure.get());
+        }
+
+        AppSumoLicenseKey key = keyRepository
+                .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                .orElseThrow();
+
+        assertEquals(
+                LicenseKeyStatus.DEACTIVATED,
+                key.getKeyStatus(),
+                "The deactivation must not be lost."
+        );
+
+        MessLicense license = licenseRepository
+                .findByMess_MessId(messId)
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.DEACTIVATED,
+                license.getLicenseStatus(),
+                "The licence must follow the key."
+        );
+    }
+
+    /**
      * The sweep is the durable net.
      *
      * <p>An unmatched record whose reconciliation was missed, for
@@ -603,6 +776,24 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
             Long licenseId,
             Long keyId
     ) {
+    }
+
+    /**
+     * Creates a mess that a licence can be linked to.
+     */
+    private Long newMess() {
+
+        return transaction.execute(tx -> {
+
+            Mess mess = new Mess();
+            mess.setMessName("Reconciliation test " + UUID.randomUUID());
+            mess.setRegistrationCode(UUID.randomUUID().toString());
+
+            entityManager.persist(mess);
+            entityManager.flush();
+
+            return mess.getMessId();
+        });
     }
 
     /**
