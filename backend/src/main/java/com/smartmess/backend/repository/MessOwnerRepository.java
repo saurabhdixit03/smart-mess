@@ -50,4 +50,21 @@ public interface MessOwnerRepository extends JpaRepository<MessOwner, Long> {
     Optional<MessOwner> findByIdForUpdate(
             @Param("ownerId") Long ownerId
     );
+
+    /*
+     * The locking lookup of the owner of a mess.
+     *
+     * <p>Used by the revocation of a licence. The owner row is locked
+     * so that a suspension and a restoration cannot interleave, and so
+     * that the status that is read is the committed one.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT o
+            FROM MessOwner o
+            WHERE o.mess.messId = :messId
+            """)
+    Optional<MessOwner> findByMess_MessIdForUpdate(
+            @Param("messId") Long messId
+    );
 }

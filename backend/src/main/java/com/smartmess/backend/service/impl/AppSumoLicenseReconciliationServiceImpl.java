@@ -7,6 +7,11 @@ import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.smartmess.backend.entity.AppSumoLicenseKey;
 import com.smartmess.backend.entity.AppSumoUnmatchedLicenseKey;
@@ -17,6 +22,7 @@ import com.smartmess.backend.enums.LicenseStatus;
 import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
 import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
 import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
+import com.smartmess.backend.service.LicenseRevocationService;
 
 /**
  * Moves the ordering watermark of an unmatched license key onto the
@@ -49,19 +55,28 @@ import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
 public class AppSumoLicenseReconciliationServiceImpl
         implements AppSumoLicenseReconciliationService {
 
+    private static final Logger log =
+            LoggerFactory.getLogger(
+                    AppSumoLicenseReconciliationServiceImpl.class
+            );
+
     private final AppSumoUnmatchedLicenseKeyRepository unmatchedRepository;
 
     private final AppSumoLicenseKeyRepository keyRepository;
+
+    private final LicenseRevocationService revocationService;
 
     private final Clock clock;
 
     public AppSumoLicenseReconciliationServiceImpl(
             AppSumoUnmatchedLicenseKeyRepository unmatchedRepository,
             AppSumoLicenseKeyRepository keyRepository,
+            LicenseRevocationService revocationService,
             Clock clock) {
 
         this.unmatchedRepository = unmatchedRepository;
         this.keyRepository = keyRepository;
+        this.revocationService = revocationService;
         this.clock = clock;
     }
 
@@ -186,5 +201,71 @@ public class AppSumoLicenseReconciliationServiceImpl
         license.setLicenseStatus(LicenseStatus.DEACTIVATED);
 
         license.setDeactivatedAt(LocalDateTime.now(clock));
+
+        /*
+         * The owner is suspended after this transaction has
+         * committed.
+         *
+         * <p>This transaction holds the unmatched record and the key
+         * row. The OAuth confirmation takes the owner row before the
+         * key row, so taking the owner row here would place it after
+         * the key row and the two transactions would deadlock.
+         *
+         * <p>The suspension therefore runs in its own transaction,
+         * after the commit, where it locks the owner row and nothing
+         * else.
+         */
+        scheduleRevocation(license);
+    }
+
+    /**
+     * Suspends the owner of a revoked licence after the commit.
+     *
+     * <p>The revocation is deferred rather than skipped. A failure of
+     * the suspension does not undo the deactivation of the licence,
+     * and the suspension of the owner is retried by the next
+     * reconciliation, because the licence is still deactivated and
+     * the owner is not yet suspended.
+     */
+    private void scheduleRevocation(MessLicense license) {
+
+        if (!TransactionSynchronizationManager
+                .isSynchronizationActive()) {
+
+            /*
+             * There is no transaction to defer to, which happens when
+             * the reconciliation runs outside a transaction. The
+             * revocation is applied directly.
+             */
+            revocationService.suspendForDeactivatedLicense(license);
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+
+                    @Override
+                    public void afterCommit() {
+
+                        try {
+                            revocationService
+                                    .suspendForDeactivatedLicense(
+                                            license
+                                    );
+
+                        } catch (RuntimeException exception) {
+                            log.warn(
+                                    "The suspension of the owner of a "
+                                            + "deactivated AppSumo licence "
+                                            + "failed after the "
+                                            + "reconciliation. The next "
+                                            + "reconciliation will retry "
+                                            + "it.",
+                                    exception
+                            );
+                        }
+                    }
+                }
+        );
     }
 }

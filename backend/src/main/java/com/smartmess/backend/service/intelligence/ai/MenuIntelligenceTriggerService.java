@@ -2,9 +2,12 @@
 package com.smartmess.backend.service.intelligence.ai;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import com.smartmess.backend.security.CustomerSecurity;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.intelligence.AnalysisPeriod;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 
@@ -20,6 +23,8 @@ public class MenuIntelligenceTriggerService {
 
     private final ObjectProvider<MenuIntelligenceRunService>
             runServiceProvider;
+
+    private final LicenseEntitlementResolver entitlementResolver;
 
     /**
      * Triggers an analysis for the authenticated owner's mess using
@@ -50,6 +55,23 @@ public class MenuIntelligenceTriggerService {
 
         // Resolve tenant from the authenticated account.
         Long messId = customerSecurity.getCurrentMessId();
+
+        /*
+         * The licence tier may not allow the AI at all. The check is
+         * here rather than in the controller, because the scheduler
+         * reaches the analysis through the run service as well, and
+         * both paths have to obey the same rule.
+         */
+        LicenseEntitlement entitlement = entitlementResolver
+                .entitlementOf(messId);
+
+        if (!entitlement.menuIntelligenceEnabled()) {
+            throw new AccessDeniedException(
+                    "The menu intelligence is not available for the "
+                            + "licence tier of this mess. Please upgrade "
+                            + "the licence to use it."
+            );
+        }
 
         AnalysisPeriod period =
                 periodResolver.resolve(messId, overrideDays);

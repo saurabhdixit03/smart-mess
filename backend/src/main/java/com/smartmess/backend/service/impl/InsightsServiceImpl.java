@@ -7,6 +7,7 @@ import java.time.format.TextStyle;
 import java.util.List;
 import java.util.Locale;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import com.smartmess.backend.dto.response.CustomerInsightsResponse;
@@ -18,6 +19,8 @@ import com.smartmess.backend.repository.BillRepository;
 import com.smartmess.backend.repository.MealRecordRepository;
 import com.smartmess.backend.security.CustomerSecurity;
 import com.smartmess.backend.service.InsightsService;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 
 import lombok.RequiredArgsConstructor;
 
@@ -28,6 +31,7 @@ public class InsightsServiceImpl implements InsightsService {
     private final BillRepository billRepository;
     private final MealRecordRepository mealRecordRepository;
     private final CustomerSecurity customerSecurity;
+    private final LicenseEntitlementResolver entitlementResolver;
 
     @Override
     public MonthlyInsightsResponse getMonthlyInsights(
@@ -38,6 +42,22 @@ public class InsightsServiceImpl implements InsightsService {
         validateYear(year);
 
         Long messId = customerSecurity.getCurrentMessId();
+
+        /*
+         * The licence tier may not allow the advanced insights. The
+         * check is in the service rather than in the controller, so
+         * that every caller obeys the same rule.
+         */
+        LicenseEntitlement entitlement = entitlementResolver
+                .entitlementOf(messId);
+
+        if (!entitlement.advancedInsightsEnabled()) {
+            throw new AccessDeniedException(
+                    "The insights are not available for the licence "
+                            + "tier of this mess. Please upgrade the "
+                            + "licence to use them."
+            );
+        }
 
         List<Object[]> financialRows =
                 billRepository.getMonthlyFinancialInsightsByMess(

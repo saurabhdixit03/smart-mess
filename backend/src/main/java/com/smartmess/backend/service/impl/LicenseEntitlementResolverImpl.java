@@ -1,0 +1,109 @@
+package com.smartmess.backend.service.impl;
+
+import java.util.Optional;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.smartmess.backend.config.LicenseTierProperties;
+import com.smartmess.backend.entity.MessLicense;
+import com.smartmess.backend.enums.LicenseStatus;
+import com.smartmess.backend.enums.LicenseTier;
+import com.smartmess.backend.repository.MessLicenseRepository;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
+
+/**
+ * Resolves the entitlement of a mess from its licence.
+ *
+ * <p>A licence that is not active grants nothing. A deactivated
+ * licence, which is what a refund produces, therefore falls back to
+ * the limits of a mess without a licence.
+ */
+@Service
+public class LicenseEntitlementResolverImpl
+        implements LicenseEntitlementResolver {
+
+    private final MessLicenseRepository licenseRepository;
+
+    private final LicenseTierProperties tierProperties;
+
+    public LicenseEntitlementResolverImpl(
+            MessLicenseRepository licenseRepository,
+            LicenseTierProperties tierProperties) {
+
+        this.licenseRepository = licenseRepository;
+        this.tierProperties = tierProperties;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public LicenseEntitlement entitlementOf(Long messId) {
+
+        Optional<MessLicense> license = licenseRepository
+                .findByMess_MessId(messId);
+
+        if (license.isEmpty()) {
+            return tierProperties.entitlementOf(LicenseTier.NONE);
+        }
+
+        return entitlementOf(license.get());
+    }
+
+    @Override
+    public LicenseEntitlement entitlementOf(String tierCode) {
+
+        return tierProperties.entitlementOf(tierOfCode(tierCode));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public LicenseTier tierOf(Long messId) {
+
+        Optional<MessLicense> license = licenseRepository
+                .findByMess_MessId(messId);
+
+        if (license.isEmpty()) {
+            return LicenseTier.NONE;
+        }
+
+        return tierOfCode(license.get().getTierCode());
+    }
+
+    private LicenseEntitlement entitlementOf(MessLicense license) {
+
+        if (license.getLicenseStatus() != LicenseStatus.ACTIVE) {
+            /*
+             * A licence that is not active grants nothing. The tier of
+             * a deactivated licence is not read, because a refunded
+             * licence must not keep the limits of a paid tier.
+             */
+            return tierProperties.entitlementOf(LicenseTier.NONE);
+        }
+
+        return tierProperties.entitlementOf(
+                tierOfCode(license.getTierCode())
+        );
+    }
+
+    /**
+     * The tier of a tier code.
+     *
+     * <p>An unknown or missing tier code is the tier of a mess without
+     * a licence, so that a licence with a tier the application does
+     * not know never silently gains access.
+     */
+    private LicenseTier tierOfCode(String tierCode) {
+
+        if (tierCode == null || tierCode.isBlank()) {
+            return LicenseTier.NONE;
+        }
+
+        try {
+            return LicenseTier.valueOf(tierCode.trim().toUpperCase());
+
+        } catch (IllegalArgumentException exception) {
+            return LicenseTier.NONE;
+        }
+    }
+}

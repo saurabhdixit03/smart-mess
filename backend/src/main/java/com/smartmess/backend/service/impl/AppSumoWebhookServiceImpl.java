@@ -32,6 +32,7 @@ import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
 import com.smartmess.backend.service.AppSumoSignatureVerifier;
 import com.smartmess.backend.service.AppSumoWebhookService;
+import com.smartmess.backend.service.LicenseRevocationService;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,6 +92,8 @@ public class AppSumoWebhookServiceImpl
 
     private final AppSumoLicenseReconciliationService reconciliationService;
 
+    private final LicenseRevocationService revocationService;
+
     private final ObjectMapper objectMapper;
 
     private final Clock clock;
@@ -103,6 +106,7 @@ public class AppSumoWebhookServiceImpl
             MessLicenseRepository licenseRepository,
             AppSumoLicenseKeyCipher cipher,
             AppSumoLicenseReconciliationService reconciliationService,
+            LicenseRevocationService revocationService,
             ObjectMapper objectMapper,
             Clock clock) {
 
@@ -113,6 +117,7 @@ public class AppSumoWebhookServiceImpl
         this.licenseRepository = licenseRepository;
         this.cipher = cipher;
         this.reconciliationService = reconciliationService;
+        this.revocationService = revocationService;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -392,6 +397,14 @@ public class AppSumoWebhookServiceImpl
 
         license.setDeactivatedAt(null);
 
+        /*
+         * A reactivation restores the owner of the mess. The data of
+         * the mess was never touched by the suspension, so the mess
+         * continues with the customers, the bills and the meal records
+         * it had.
+         */
+        revocationService.restoreForReactivatedLicense(license);
+
         event.setProcessingStatus(LicenseEventProcessingStatus.APPLIED);
 
         event.setDetail("License activated.");
@@ -557,6 +570,17 @@ public class AppSumoWebhookServiceImpl
             license.setLicenseStatus(LicenseStatus.DEACTIVATED);
 
             license.setDeactivatedAt(LocalDateTime.now(clock));
+
+            /*
+             * The owner of the mess is suspended. Every
+             * authentication path resolves the account from the
+             * database, so the suspension stops the owner from
+             * logging in, stops an existing token on the next request
+             * and refuses a WebSocket connection.
+             *
+             * <p>No customer data is touched.
+             */
+            revocationService.suspendForDeactivatedLicense(license);
         }
 
         event.setProcessingStatus(LicenseEventProcessingStatus.APPLIED);
