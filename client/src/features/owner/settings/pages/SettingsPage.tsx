@@ -33,6 +33,9 @@ import {
   useSettings,
 } from "../hooks";
 
+import { AppSumoLicenseCard } from "@/features/owner/license/components/AppSumoLicenseCard";
+import { useAppSumoLicense } from "@/features/owner/license/hooks/useAppSumoLicense";
+
 import type {
   MealPricingResponse,
   MessClosureResponse,
@@ -216,6 +219,17 @@ export default function SettingsPage() {
     error: settingsError,
     refreshSettings,
   } = useSettings();
+
+  const {
+    license: appSumoLicense,
+    pending: appSumoPending,
+    loading: appSumoLoading,
+    error: appSumoError,
+    starting: appSumoStarting,
+    confirming: appSumoConfirming,
+    start: startAppSumoLinking,
+    confirm: confirmAppSumoLinking,
+  } = useAppSumoLicense();
 
   const {
     pricing,
@@ -592,6 +606,19 @@ export default function SettingsPage() {
             />
           </div>
         </SettingsCard>
+
+        <AppSumoLicenseCard
+          license={appSumoLicense}
+          pending={appSumoPending}
+          loading={appSumoLoading}
+          error={appSumoError}
+          starting={appSumoStarting}
+          confirming={appSumoConfirming}
+          onStart={() => void startAppSumoLinking()}
+          onConfirm={(stateId) =>
+            void confirmAppSumoLinking(stateId)
+          }
+        />
       </div>
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
