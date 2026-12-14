@@ -215,7 +215,7 @@ public class AppSumoLicenseReconciliationServiceImpl
          * after the commit, where it locks the owner row and nothing
          * else.
          */
-        scheduleRevocation(license);
+        scheduleRevocation(license.getMess().getMessId());
     }
 
     /**
@@ -226,8 +226,14 @@ public class AppSumoLicenseReconciliationServiceImpl
      * and the suspension of the owner is retried by the next
      * reconciliation, because the licence is still deactivated and
      * the owner is not yet suspended.
+     *
+     * <p>The mess id is passed rather than the licence. The callback
+     * runs after the transaction has closed, so an entity that is
+     * carried into it is detached and its lazy associations can no
+     * longer be read. A failure of that kind would be swallowed,
+     * because the failure of an after commit callback is only logged.
      */
-    private void scheduleRevocation(MessLicense license) {
+    private void scheduleRevocation(Long messId) {
 
         if (!TransactionSynchronizationManager
                 .isSynchronizationActive()) {
@@ -237,7 +243,10 @@ public class AppSumoLicenseReconciliationServiceImpl
              * the reconciliation runs outside a transaction. The
              * revocation is applied directly.
              */
-            revocationService.suspendForDeactivatedLicense(license);
+            revocationService
+                    .suspendForDeactivatedLicenseInOwnTransaction(
+                            messId
+                    );
             return;
         }
 
@@ -249,8 +258,8 @@ public class AppSumoLicenseReconciliationServiceImpl
 
                         try {
                             revocationService
-                                    .suspendForDeactivatedLicense(
-                                            license
+                                    .suspendForDeactivatedLicenseInOwnTransaction(
+                                            messId
                                     );
 
                         } catch (RuntimeException exception) {

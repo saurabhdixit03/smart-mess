@@ -21,7 +21,6 @@ import com.smartmess.backend.enums.LicenseStatus;
 import com.smartmess.backend.exception.BusinessException;
 import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
 import com.smartmess.backend.repository.MessLicenseRepository;
-import com.smartmess.backend.repository.MessOwnerRepository;
 import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoLicenseLinkService;
@@ -68,8 +67,6 @@ public class AppSumoLicenseLinkServiceImpl
 
     private final MessRepository messRepository;
 
-    private final MessOwnerRepository messOwnerRepository;
-
     private final AppSumoLicenseKeyCipher cipher;
 
     private final AppSumoLicenseReconciliationService reconciliationService;
@@ -82,7 +79,6 @@ public class AppSumoLicenseLinkServiceImpl
             MessLicenseRepository licenseRepository,
             AppSumoLicenseKeyRepository keyRepository,
             MessRepository messRepository,
-            MessOwnerRepository messOwnerRepository,
             AppSumoLicenseKeyCipher cipher,
             AppSumoLicenseReconciliationService reconciliationService,
             LicenseRevocationService revocationService,
@@ -91,7 +87,6 @@ public class AppSumoLicenseLinkServiceImpl
         this.licenseRepository = licenseRepository;
         this.keyRepository = keyRepository;
         this.messRepository = messRepository;
-        this.messOwnerRepository = messOwnerRepository;
         this.cipher = cipher;
         this.reconciliationService = reconciliationService;
         this.revocationService = revocationService;
@@ -115,23 +110,6 @@ public class AppSumoLicenseLinkServiceImpl
         String lookupHash = cipher.lookupHash(licenseKey);
 
         /*
-         * The owner row is locked FIRST, before the key row.
-         *
-         * <p>The owner row always exists, so the lock is always
-         * acquired. It is the stable lock of the linking of a mess,
-         * because the licence of a mess may not exist yet.
-         *
-         * <p>The owner row is taken before the key row here for the
-         * same reason the OAuth confirmation takes it before the key
-         * row. The revocation of a revoked licence suspends the
-         * owner, so this transaction ends up locking the owner row.
-         * Locking it first means that every transaction that reaches
-         * the key row through this path holds the owner row in the
-         * same order, and two of them can never wait for each other.
-         */
-        messOwnerRepository.findByMess_MessIdForUpdate(messId);
-
-        /*
          * The key row is locked before the licence is read.
          *
          * <p>Two concurrent confirmations of the same licence would
@@ -146,6 +124,13 @@ public class AppSumoLicenseLinkServiceImpl
          * reconciliation service owns the unmatched lock together
          * with the key lock, so the two can never wait for each
          * other.
+         *
+         * <p>This transaction does not lock the owner row. The
+         * revocation of a revoked licence suspends the owner, and it
+         * runs in a transaction of its own. Locking the owner row
+         * here would make that transaction wait for this one, while
+         * this one waits for the reconciliation that the revocation
+         * follows.
          */
         Optional<AppSumoLicenseKey> existing =
                 keyRepository.findByKeyLookupHashForUpdate(lookupHash);
@@ -194,7 +179,8 @@ public class AppSumoLicenseLinkServiceImpl
                     keyRecord,
                     linkedLicense,
                     apiStatus,
-                    tierCode
+                    tierCode,
+                    messId
             );
         }
 
@@ -258,7 +244,7 @@ public class AppSumoLicenseLinkServiceImpl
 
         boolean reconciled = reconcile(licenseKey);
 
-        syncLicenseFromKey(license, keyRecord);
+        syncLicenseFromKey(license, keyRecord, messId);
 
         licenseRepository.save(license);
 
@@ -276,7 +262,8 @@ public class AppSumoLicenseLinkServiceImpl
             AppSumoLicenseKey keyRecord,
             MessLicense license,
             String apiStatus,
-            String tierCode) {
+            String tierCode,
+            Long messId) {
 
         if (tierCode != null) {
             keyRecord.setTierCode(tierCode);
@@ -300,7 +287,7 @@ public class AppSumoLicenseLinkServiceImpl
                 cipher.decrypt(keyRecord.getKeyCiphertext())
         );
 
-        syncLicenseFromKey(license, keyRecord);
+        syncLicenseFromKey(license, keyRecord, messId);
 
         licenseRepository.save(license);
 
@@ -379,7 +366,8 @@ public class AppSumoLicenseLinkServiceImpl
      */
     private void syncLicenseFromKey(
             MessLicense license,
-            AppSumoLicenseKey keyRecord) {
+            AppSumoLicenseKey keyRecord,
+            Long messId) {
 
         if (keyRecord.getKeyStatus() == LicenseKeyStatus.DEACTIVATED) {
 
@@ -392,7 +380,7 @@ public class AppSumoLicenseLinkServiceImpl
              * was deactivated before it was linked must not leave a
              * usable account behind.
              */
-            revocationService.suspendForDeactivatedLicense(license);
+            revocationService.suspendForDeactivatedLicense(messId);
 
             return;
         }
@@ -411,7 +399,7 @@ public class AppSumoLicenseLinkServiceImpl
              * The owner is restored, because a licence that is
              * active again may not leave a suspended owner behind.
              */
-            revocationService.restoreForReactivatedLicense(license);
+            revocationService.restoreForReactivatedLicense(messId);
 
             return;
         }

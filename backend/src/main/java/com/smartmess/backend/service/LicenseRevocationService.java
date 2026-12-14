@@ -1,7 +1,5 @@
 package com.smartmess.backend.service;
 
-import com.smartmess.backend.entity.MessLicense;
-
 /**
  * Suspends and restores the owner of a mess when its licence is
  * revoked or reactivated.
@@ -17,6 +15,20 @@ import com.smartmess.backend.entity.MessLicense;
  * customer, a bill, a meal record or a payment. The data of a mess
  * whose licence was refunded stays exactly where it is, so that a
  * reactivation restores the mess with its history intact.
+ *
+ * <h2>Why the caller decides and this service only applies</h2>
+ *
+ * <p>The caller is the one that knows what happened to the licence,
+ * because it is the one that changed it. This service therefore never
+ * reads the licence. It only applies the decision to the owner.
+ *
+ * <p>That matters for two reasons. A licence that is read here would
+ * be read in this service's own transaction, which cannot see a
+ * licence status that the caller has not committed yet. And an entity
+ * that is carried into an after commit callback is detached, so its
+ * lazy associations can no longer be read. Both failures would be
+ * swallowed, because the failure of an after commit callback is only
+ * logged.
  */
 public interface LicenseRevocationService {
 
@@ -29,22 +41,30 @@ public interface LicenseRevocationService {
      * <p>An owner that was disabled administratively is not touched.
      * A person decided that, and only a person may undo it.
      *
-     * @param license the licence that was deactivated.
+     * @param messId the mess whose licence was deactivated.
      */
-    void suspendForDeactivatedLicense(MessLicense license);
+    void suspendForDeactivatedLicense(Long messId);
+
+    /**
+     * Suspends the owner of a mess in a transaction of its own.
+     *
+     * <p>This is the variant for an after commit callback, which runs
+     * while the transaction that produced the licence is completing.
+     * A method that joined that transaction would run its locking
+     * read on a transaction that has already committed.
+     *
+     * @param messId the mess whose licence was deactivated.
+     */
+    void suspendForDeactivatedLicenseInOwnTransaction(Long messId);
 
     /**
      * Restores the owner of a mess whose licence was reactivated.
-     *
-     * <p>The owner is only restored when the licence of the mess is
-     * active again. A licence that is still deactivated does not
-     * restore anything.
      *
      * <p>An owner that was disabled administratively is not restored.
      * A reactivation of the licence must never silently enable an
      * account that a person disabled on purpose.
      *
-     * @param license the licence that was reactivated.
+     * @param messId the mess whose licence was reactivated.
      */
-    void restoreForReactivatedLicense(MessLicense license);
+    void restoreForReactivatedLicense(Long messId);
 }

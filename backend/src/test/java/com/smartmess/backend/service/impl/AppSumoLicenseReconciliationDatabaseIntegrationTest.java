@@ -36,12 +36,15 @@ import com.smartmess.backend.entity.AppSumoLicenseKey;
 import com.smartmess.backend.entity.AppSumoUnmatchedLicenseKey;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.entity.MessLicense;
+import com.smartmess.backend.entity.MessOwner;
 import com.smartmess.backend.enums.LicenseEventType;
 import com.smartmess.backend.enums.LicenseKeyStatus;
 import com.smartmess.backend.enums.LicenseStatus;
+import com.smartmess.backend.enums.MessOwnerStatus;
 import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
 import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
 import com.smartmess.backend.repository.MessLicenseRepository;
+import com.smartmess.backend.repository.MessOwnerRepository;
 import com.smartmess.backend.scheduler.AppSumoLicenseReconciliationScheduler;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoLicenseLinkService;
@@ -113,6 +116,9 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
 
     @Autowired
     private MessLicenseRepository licenseRepository;
+
+    @Autowired
+    private MessOwnerRepository messOwnerRepository;
 
     @Autowired
     private AppSumoLicenseKeyCipher cipher;
@@ -542,6 +548,119 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
     }
 
     /**
+     * A refund that is reversed after the reconciliation reactivates
+     * the licence and restores the owner.
+     *
+     * <p>This is the sequence that a real refund reversal produces. A
+     * deactivate is recorded while the licence is not linked yet, the
+     * licence is linked and the reconciliation transfers the
+     * deactivation, and a later activate reverses the refund.
+     *
+     * <p>The activate must win, because it is the newer event, and the
+     * owner must be restored with it.
+     */
+    @Test
+    void aRefundReversedAfterTheReconciliationRestoresTheLicence() {
+
+        String licenseKey = UUID.randomUUID().toString();
+
+        /*
+         * The deactivate is recorded while the licence is not linked
+         * yet.
+         */
+        deliver(deactivateBody(licenseKey, 2000L));
+
+        Long messId = newMess();
+
+        AppSumoLinkedLicense linked = linkService.link(
+                licenseKey,
+                messId,
+                "active",
+                null);
+
+        assertTrue(linked.linked());
+
+        /*
+         * The link itself schedules the reconciliation for after its
+         * commit, so the deactivation is already transferred by the
+         * time the link returns. An explicit call is a no-op then,
+         * because the record is already reconciled.
+         */
+        assertFalse(
+                reconciliationService.reconcileIfLinked(
+                        cipher.lookupHash(licenseKey)),
+                "The link already reconciled the unmatched key, so a "
+                        + "second reconciliation must be a no-op."
+        );
+
+        assertNotNull(
+                unmatchedKeyRepository
+                        .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                        .orElseThrow()
+                        .getReconciledAt(),
+                "The unmatched record must be marked as reconciled."
+        );
+
+        MessLicense license = licenseRepository
+                .findByMess_MessId(messId)
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.DEACTIVATED,
+                license.getLicenseStatus(),
+                "The transferred deactivation must revoke the licence."
+        );
+
+        assertEquals(
+                MessOwnerStatus.SUSPENDED,
+                messOwnerRepository
+                        .findByMess_MessId(messId)
+                        .orElseThrow()
+                        .getStatus(),
+                "The transferred deactivation must suspend the owner."
+        );
+
+        /*
+         * The refund is reversed. The activate is the newer event, so
+         * it must be applied.
+         */
+        deliver(activateBody(licenseKey, 3000L));
+
+        license = licenseRepository
+                .findByMess_MessId(messId)
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.ACTIVE,
+                license.getLicenseStatus(),
+                "A refund that is reversed must reactivate the licence."
+        );
+
+        assertEquals(
+                LicenseKeyStatus.ACTIVE,
+                keyRepository
+                        .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                        .orElseThrow()
+                        .getKeyStatus(),
+                "The key must be active again."
+        );
+
+        /*
+         * The owner is restored with the licence. The licence was
+         * revoked by the reconciliation, so it suspended the owner,
+         * and the reactivation has to undo that.
+         */
+        assertEquals(
+                MessOwnerStatus.ACTIVE,
+                messOwnerRepository
+                        .findByMess_MessId(messId)
+                        .orElseThrow()
+                        .getStatus(),
+                "A refund that is reversed must restore the owner."
+        );
+    }
+
+    /**
      * The sweep is the durable net.
      *
      * <p>An unmatched record whose reconciliation was missed, for
@@ -768,6 +887,19 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
                 """.formatted(licenseKey, createdAt, createdAt);
     }
 
+    private String activateBody(String licenseKey, long createdAt) {
+
+        return """
+                {
+                  "license_key": "%s",
+                  "event": "activate",
+                  "license_status": "inactive",
+                  "event_timestamp": %d,
+                  "created_at": %d
+                }
+                """.formatted(licenseKey, createdAt, createdAt);
+    }
+
     /**
      * A licence with one linked key, ready for an event to act on.
      */
@@ -790,6 +922,26 @@ class AppSumoLicenseReconciliationDatabaseIntegrationTest {
             mess.setRegistrationCode(UUID.randomUUID().toString());
 
             entityManager.persist(mess);
+
+            /*
+             * The owner is created as well, so that the suspension
+             * and the restoration of a refunded licence are covered
+             * together with the licence itself.
+             */
+            MessOwner owner = new MessOwner();
+            owner.setFullName("An owner");
+            owner.setMess(mess);
+            owner.setMobileNumber(
+                    "9" + UUID.randomUUID().toString()
+                            .replace("-", "")
+                            .substring(0, 9)
+            );
+            owner.setEmail("owner-" + UUID.randomUUID() + "@example.com");
+            owner.setPassword("a-password");
+            owner.setStatus(MessOwnerStatus.ACTIVE);
+
+            entityManager.persist(owner);
+
             entityManager.flush();
 
             return mess.getMessId();

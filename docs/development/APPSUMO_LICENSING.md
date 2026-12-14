@@ -280,28 +280,44 @@ The canonical order is:
 | `startLink()` | the owner row, then the flow rows of the owner |
 | `stage()` | the owner row, then the flow row |
 | `confirmLink()` | the owner row, then the flow row, then the key row, then the licence row, then the mess row |
-| `link()` on its own | the owner row, then the key row, then the licence row, then the mess row |
-| `reconcileIfLinked()` | the unmatched record, then the key row |
+| `link()` on its own | the key row, then the licence row, then the mess row |
+| `reconcileIfLinked()` | the unmatched record, then the key row, then the licence row |
 | the revocation | the owner row, and nothing else |
 | webhook processing | the unmatched record **or** the key row, never both |
+
+The four tables of rows that matter are the flow, the owner, the key
+and the unmatched record, and each transaction takes at most one of
+them together with the rows below it. The revocation takes the owner
+row and nothing else, so it can never form a cycle with anything.
 
 The reconciliation is the only place that takes the unmatched record
 and the key row together, and it always takes them in that order. The
 webhook and the confirmation each take at most one of the two.
 
-**The revocation takes the owner row last.** The webhook and the
-linking path already hold the key row and the licence row when they
-revoke a licence, so the owner row has to come after them. The OAuth
-confirmation takes the owner row **before** the key row, which is the
-opposite order. The two are reconciled in two ways: the linking path
-locks the owner row before the key row, so it is already in the
-canonical order, and the reconciliation defers the revocation to after
-its own commit, so it runs in a transaction that holds the owner row
-and nothing else.
+**The revocation takes the owner row and nothing else.** That keeps
+it out of the order of every other transaction, so it can never form
+a cycle with anything.
 
-A cycle would have been: the reconciliation holding the key row and
-waiting for the owner row, while the confirmation held the owner row
-and waited for the key row.
+**The linking path does not lock the owner row.** An earlier version
+did, so that the order of the linking path would match the order of
+the OAuth confirmation. It was wrong. The revocation runs in its own
+transaction, and that transaction would wait for the owner row that
+its own caller holds, while the caller waits for the reconciliation
+that the revocation follows. The linking path therefore locks the key,
+the licence and the mess, and the owner row is left to the revocation
+and to the OAuth confirmation.
+
+**The revocation has two variants.** The one that joins the caller's
+transaction is used where the caller changed the licence, because that
+transaction may already hold the owner row. The one that opens a
+transaction of its own is used from the after commit callback, which
+runs while the transaction that produced the licence is completing. A
+method that joined that transaction would run its locking read on a
+transaction that has already committed.
+
+**A cycle would have been:** the linking path holding the key row and
+waiting for the owner row, while the revocation held the owner row and
+waited for the key row.
 
 **The owner row is the stable per owner lock, and it is always the
 first one.** A locking read of the flow rows of an owner would lock

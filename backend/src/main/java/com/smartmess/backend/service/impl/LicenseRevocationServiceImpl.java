@@ -3,12 +3,10 @@ package com.smartmess.backend.service.impl;
 import java.util.Optional;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.smartmess.backend.entity.Mess;
-import com.smartmess.backend.entity.MessLicense;
 import com.smartmess.backend.entity.MessOwner;
-import com.smartmess.backend.enums.LicenseStatus;
 import com.smartmess.backend.enums.MessOwnerStatus;
 import com.smartmess.backend.repository.MessOwnerRepository;
 import com.smartmess.backend.service.LicenseRevocationService;
@@ -37,8 +35,21 @@ import lombok.RequiredArgsConstructor;
  * <p>The service therefore locks the owner row and nothing else. The
  * owner row is the last row of the canonical order, so a transaction
  * that already holds the key and licence rows can take it safely. The
- * licence status is read from the entity the caller already holds, so
- * no licence lock is needed here.
+ * licence is read without a lock, so that no licence lock is needed
+ * here.
+ *
+ * <h2>Why the suspension has two variants</h2>
+ *
+ * <p>The methods that join the caller's transaction are the ones that
+ * are called from the transaction that changed the licence. That
+ * transaction may already hold the owner row, so a transaction of its
+ * own would wait for a lock that its own caller holds.
+ *
+ * <p>The after commit callback is the exception. It runs while the
+ * transaction that produced the licence is completing, and a method
+ * that joined that transaction would run its locking read on a
+ * transaction that has already committed. That path therefore uses
+ * the variant that opens a transaction of its own.
  */
 @Service
 @RequiredArgsConstructor
@@ -49,13 +60,34 @@ public class LicenseRevocationServiceImpl
 
     @Override
     @Transactional
-    public void suspendForDeactivatedLicense(MessLicense license) {
+    public void suspendForDeactivatedLicense(Long messId) {
 
-        if (license == null) {
+        applySuspension(messId);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void suspendForDeactivatedLicenseInOwnTransaction(
+            Long messId) {
+
+        applySuspension(messId);
+    }
+
+    /**
+     * Suspends the owner of a mess whose licence was revoked.
+     *
+     * <p>The method does not open a transaction of its own. It is
+     * called from the transaction that changed the licence, and that
+     * transaction may already hold the owner row. A transaction of
+     * its own would wait for a lock that its own caller holds.
+     */
+    private void applySuspension(Long messId) {
+
+        if (messId == null) {
             return;
         }
 
-        Optional<MessOwner> owner = ownerOf(license);
+        Optional<MessOwner> owner = ownerOf(messId);
 
         if (owner.isEmpty()) {
             /*
@@ -92,22 +124,13 @@ public class LicenseRevocationServiceImpl
 
     @Override
     @Transactional
-    public void restoreForReactivatedLicense(MessLicense license) {
+    public void restoreForReactivatedLicense(Long messId) {
 
-        if (license == null) {
+        if (messId == null) {
             return;
         }
 
-        if (license.getLicenseStatus() != LicenseStatus.ACTIVE) {
-            /*
-             * The licence is not active, so the owner is not
-             * restored. A licence that is still deactivated grants
-             * nothing.
-             */
-            return;
-        }
-
-        Optional<MessOwner> owner = ownerOf(license);
+        Optional<MessOwner> owner = ownerOf(messId);
 
         if (owner.isEmpty()) {
             return;
@@ -139,16 +162,8 @@ public class LicenseRevocationServiceImpl
         messOwnerRepository.save(messOwner);
     }
 
-    private Optional<MessOwner> ownerOf(MessLicense license) {
+    private Optional<MessOwner> ownerOf(Long messId) {
 
-        Mess mess = license.getMess();
-
-        if (mess == null) {
-            return Optional.empty();
-        }
-
-        return messOwnerRepository.findByMess_MessIdForUpdate(
-                mess.getMessId()
-        );
+        return messOwnerRepository.findByMess_MessIdForUpdate(messId);
     }
 }

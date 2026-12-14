@@ -403,7 +403,9 @@ public class AppSumoWebhookServiceImpl
          * continues with the customers, the bills and the meal records
          * it had.
          */
-        revocationService.restoreForReactivatedLicense(license);
+        revocationService.restoreForReactivatedLicense(
+                license.getMess().getMessId()
+        );
 
         event.setProcessingStatus(LicenseEventProcessingStatus.APPLIED);
 
@@ -580,7 +582,9 @@ public class AppSumoWebhookServiceImpl
              *
              * <p>No customer data is touched.
              */
-            revocationService.suspendForDeactivatedLicense(license);
+            revocationService.suspendForDeactivatedLicense(
+                    license.getMess().getMessId()
+            );
         }
 
         event.setProcessingStatus(LicenseEventProcessingStatus.APPLIED);
