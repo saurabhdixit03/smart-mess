@@ -77,4 +77,61 @@ public class AppSumoProperties {
     private int connectTimeoutMillis = 5000;
 
     private int readTimeoutMillis = 10000;
+
+    /*
+     * The AppSumo OAuth token endpoint.
+     *
+     * The endpoint is a constant of the AppSumo OAuth contract. It
+     * is configurable so that a test can point the client at a stub,
+     * never so that a request can be sent to a caller supplied URL.
+     */
+    private String tokenUrl = "https://appsumo.com/openid/token/";
+
+    /*
+     * The AppSumo OAuth license endpoint.
+     */
+    private String licenseUrl =
+            "https://appsumo.com/openid/license_key/";
+
+    /*
+     * The base URL of the AppSumo Licensing API v2.
+     *
+     * The API key of the Partner Portal is the same value as the
+     * private key, so no separate credential is needed.
+     */
+    private String licensingApiBaseUrl =
+            "https://api.licensing.appsumo.com/v2/";
+
+    /*
+     * The AppSumo product page a customer activates a license from.
+     *
+     * AppSumo initiates the OAuth redirect, so the partner never
+     * constructs an authorization URL. The owner is sent to this
+     * page instead, and AppSumo redirects back to the configured
+     * redirect URI.
+     */
+    private String activationEntryUrl = "";
+
+    /*
+     * The minutes between the runs of the reconciliation sweep that
+     * retries a reconciliation missed because the process stopped
+     * between a commit and its after commit callback.
+     */
+    private int reconciliationSweepMinutes = 5;
+
+    /*
+     * The minutes between the runs of the sweep that clears the
+     * staged license of an expired OAuth flow.
+     */
+    private int stagingSweepMinutes = 60;
+
+    /*
+     * Whether the Secure attribute is set on the OAuth ticket
+     * cookie.
+     *
+     * The cookie must be Secure in production, because it is only
+     * ever sent over HTTPS there. It is disabled for local
+     * development, where the backend is reached over plain HTTP.
+     */
+    private boolean secureCookies = true;
 }
