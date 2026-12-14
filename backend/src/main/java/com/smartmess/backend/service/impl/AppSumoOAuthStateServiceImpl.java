@@ -152,8 +152,39 @@ public class AppSumoOAuthStateServiceImpl
         String stateHash = cipher.stateHash(ticket);
 
         /*
-         * The flow row is locked, so two concurrent callbacks for the
-         * same ticket cannot both stage.
+         * The flow row is READ first, without a lock, to find out
+         * which owner it belongs to.
+         *
+         * <p>The lock itself is taken later, after the owner row. A
+         * start takes the owner row first and then updates the flow
+         * rows of the owner, so a callback that took the flow row
+         * first and then wanted the owner row would deadlock with it.
+         * Reading the flow row without a lock breaks the cycle.
+         */
+        AppSumoOAuthState read = stateRepository
+                .findByStateHash(stateHash)
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo linking request could not be "
+                                + "identified. Please start again."
+                ));
+
+        /*
+         * The owner row is locked FIRST, which is the order every
+         * transaction in this service uses. The owner row always
+         * exists, so the lock is always acquired.
+         */
+        Long ownerId = read.getMessOwner().getMessOwnerId();
+
+        messOwnerRepository.findByIdForUpdate(ownerId)
+                .orElseThrow(() -> new BusinessException(
+                        "The mess owner could not be found."
+                ));
+
+        /*
+         * The flow row is locked now, so two concurrent callbacks for
+         * the same ticket cannot both stage. The status is re-read
+         * under the lock, because a start that ran in between may
+         * have superseded this flow.
          */
         AppSumoOAuthState state = stateRepository
                 .findByStateHashForUpdate(stateHash)
@@ -184,16 +215,6 @@ public class AppSumoOAuthStateServiceImpl
                             + "Please start again."
             );
         }
-
-        /*
-         * The owner row is locked after the flow row, which is the
-         * order every transaction in this service uses.
-         */
-        messOwnerRepository.findByIdForUpdate(
-                state.getMessOwner().getMessOwnerId()
-        ).orElseThrow(() -> new BusinessException(
-                "The mess owner could not be found."
-        ));
 
         /*
          * A flow of this owner that is already actionable is

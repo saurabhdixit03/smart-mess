@@ -277,9 +277,9 @@ The canonical order is:
 
 | Transaction | Locks, in order |
 | --- | --- |
-| `startLink()` | the owner row |
-| `stage()` | the flow row, then the owner row |
-| `confirmLink()` | the flow row, then the owner row, then the key row, then the licence row, then the mess row |
+| `startLink()` | the owner row, then the flow rows of the owner |
+| `stage()` | the owner row, then the flow row |
+| `confirmLink()` | the owner row, then the flow row, then the key row, then the licence row, then the mess row |
 | `link()` on its own | the owner row, then the key row, then the licence row, then the mess row |
 | `reconcileIfLinked()` | the unmatched record, then the key row |
 | the revocation | the owner row, and nothing else |
@@ -303,11 +303,23 @@ A cycle would have been: the reconciliation holding the key row and
 waiting for the owner row, while the confirmation held the owner row
 and waited for the key row.
 
-**The owner row is the stable per owner lock.** A locking read of the
-flow rows of an owner would lock nothing while no row matches, so two
-concurrent starts would both create an actionable flow. The owner row
-always exists, so the lock is always acquired and the two attempts
-serialise. The second one supersedes the first.
+**The owner row is the stable per owner lock, and it is always the
+first one.** A locking read of the flow rows of an owner would lock
+nothing while no row matches, so two concurrent starts would both
+create an actionable flow. The owner row always exists, so the lock is
+always acquired and the two attempts serialise. The second one
+supersedes the first.
+
+It is also the first row of every transaction of the flow, because a
+start takes the owner row and then updates the flow rows of the owner.
+A callback or a confirmation that took the flow row first and then
+wanted the owner row would deadlock with it. They therefore read the
+flow row **without** a lock to find out which owner it belongs to, lock
+the owner row, and only then lock the flow row and re-read its status.
+
+This was a real deadlock, and it was found by the MySQL integration
+suite. The test forces the interleaving rather than leaving it to
+chance, and it fails with a deadlock error when the order is wrong.
 
 **The mess row is the stable per mess lock.** The same reasoning
 applies to the licence of a mess: a locking read of the licence row

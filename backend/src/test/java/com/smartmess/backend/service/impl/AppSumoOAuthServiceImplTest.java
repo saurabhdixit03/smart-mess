@@ -261,6 +261,14 @@ class AppSumoOAuthServiceImplTest {
 
         when(customerSecurity.getCurrentUserId()).thenReturn(999L);
 
+        /*
+         * The confirmation locks the owner row of the request first,
+         * before it looks at the flow. The lock belongs to the owner
+         * that is asking, not to the owner of the flow.
+         */
+        when(messOwnerRepository.findByIdForUpdate(999L))
+                .thenReturn(Optional.of(owner()));
+
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
 
@@ -286,6 +294,9 @@ class AppSumoOAuthServiceImplTest {
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
 
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
+
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
 
@@ -306,6 +317,9 @@ class AppSumoOAuthServiceImplTest {
 
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
@@ -328,6 +342,9 @@ class AppSumoOAuthServiceImplTest {
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
 
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
+
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
 
@@ -348,6 +365,9 @@ class AppSumoOAuthServiceImplTest {
 
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
@@ -376,6 +396,9 @@ class AppSumoOAuthServiceImplTest {
 
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
@@ -418,6 +441,9 @@ class AppSumoOAuthServiceImplTest {
 
         when(customerSecurity.getCurrentUserId()).thenReturn(OWNER_ID);
         when(customerSecurity.getCurrentMessId()).thenReturn(MESS_ID);
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));

@@ -199,8 +199,25 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
         Long messId = customerSecurity.getCurrentMessId();
 
         /*
-         * The flow row is locked first, so two concurrent
-         * confirmations of the same flow cannot both proceed.
+         * The owner row is locked FIRST, which is the order every
+         * transaction of this flow uses.
+         *
+         * <p>A start takes the owner row first and then updates the
+         * flow rows of the owner. A confirmation that took the flow
+         * row first and then wanted the owner row would deadlock with
+         * it. The owner row always exists, so the lock is always
+         * acquired.
+         */
+        messOwnerRepository.findByIdForUpdate(ownerId)
+                .orElseThrow(() -> new BusinessException(
+                        "The mess owner could not be found."
+                ));
+
+        /*
+         * The flow row is locked now, so two concurrent
+         * confirmations of the same flow cannot both proceed. The
+         * status is re-read under the lock, because a start that ran
+         * in between may have superseded this flow.
          */
         AppSumoOAuthState state = stateRepository
                 .findByIdForUpdate(stateId)
@@ -245,15 +262,6 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
                     "This AppSumo linking request is no longer valid."
             );
         }
-
-        /*
-         * The owner row is locked after the flow row, which is the
-         * order every transaction in this service uses.
-         */
-        messOwnerRepository.findByIdForUpdate(ownerId)
-                .orElseThrow(() -> new BusinessException(
-                        "The mess owner could not be found."
-                ));
 
         String licenseKey = cipher.decrypt(
                 state.getLicenseKeyCiphertext()

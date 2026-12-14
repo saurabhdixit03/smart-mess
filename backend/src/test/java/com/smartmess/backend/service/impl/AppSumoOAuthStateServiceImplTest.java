@@ -184,6 +184,12 @@ class AppSumoOAuthStateServiceImplTest {
                 .thenReturn("ciphertext".getBytes());
         when(cipher.lookupHash(LICENSE_KEY)).thenReturn("a-lookup-hash");
 
+        when(stateRepository.findByStateHash("a-state-hash"))
+                .thenReturn(Optional.of(state));
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
+
         when(stateRepository.findByStateHashForUpdate("a-state-hash"))
                 .thenReturn(Optional.of(state));
 
@@ -250,6 +256,12 @@ class AppSumoOAuthStateServiceImplTest {
 
         when(cipher.stateHash("a-ticket")).thenReturn("a-state-hash");
 
+        when(stateRepository.findByStateHash("a-state-hash"))
+                .thenReturn(Optional.of(state));
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
+
         when(stateRepository.findByStateHashForUpdate("a-state-hash"))
                 .thenReturn(Optional.of(state));
 
@@ -266,6 +278,12 @@ class AppSumoOAuthStateServiceImplTest {
                 state(AppSumoOAuthFlowStatus.SUPERSEDED);
 
         when(cipher.stateHash("a-ticket")).thenReturn("a-state-hash");
+
+        when(stateRepository.findByStateHash("a-state-hash"))
+                .thenReturn(Optional.of(state));
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByStateHashForUpdate("a-state-hash"))
                 .thenReturn(Optional.of(state));
@@ -285,6 +303,12 @@ class AppSumoOAuthStateServiceImplTest {
         state.setExpiresAt(now().minusMinutes(1));
 
         when(cipher.stateHash("a-ticket")).thenReturn("a-state-hash");
+
+        when(stateRepository.findByStateHash("a-state-hash"))
+                .thenReturn(Optional.of(state));
+
+        when(messOwnerRepository.findByIdForUpdate(OWNER_ID))
+                .thenReturn(Optional.of(owner()));
 
         when(stateRepository.findByStateHashForUpdate("a-state-hash"))
                 .thenReturn(Optional.of(state));

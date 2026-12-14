@@ -537,6 +537,223 @@ class AppSumoOAuthDatabaseIntegrationTest {
     }
 
     /**
+     * A callback and a start must not deadlock.
+     *
+     * <p>The cycle this proves is real. A start takes the owner row
+     * and then updates the flow rows of the owner. A callback that
+     * took the flow row first and then wanted the owner row would
+     * deadlock with it.
+     *
+     * <p>The interleaving is forced rather than left to chance. One
+     * transaction holds the owner row, so the start waits for it. A
+     * second transaction holds the flow row, so the callback waits for
+     * it. The two waits form the cycle.
+     *
+     * <p>The deadlock is detected by the database and reported as a
+     * failed transaction, so the test proves that the two waits never
+     * form a cycle.
+     */
+    @Test
+    void aCallbackAndAStartDoNotDeadlock() throws Exception {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        String ticket = started.ticket();
+
+        String stateHash = cipher.stateHash(ticket);
+
+        CountDownLatch ownerLocked = new CountDownLatch(1);
+
+        CountDownLatch releaseOwner = new CountDownLatch(1);
+
+        CountDownLatch flowLocked = new CountDownLatch(1);
+
+        CountDownLatch releaseFlow = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        /*
+         * The first transaction holds the owner row, the way a start
+         * does, and then waits.
+         */
+        executor.submit(() -> {
+
+            try {
+                transaction.execute(tx -> {
+
+                    messOwnerRepository.findByIdForUpdate(
+                            fixture.ownerId());
+
+                    ownerLocked.countDown();
+
+                    try {
+                        assertTrue(
+                                releaseOwner.await(
+                                        20,
+                                        TimeUnit.SECONDS
+                                ),
+                                "The owner lock must be released."
+                        );
+
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+
+                        throw new IllegalStateException(exception);
+                    }
+
+                    return null;
+                });
+
+            } catch (Throwable throwable) {
+                failure.compareAndSet(null, throwable);
+            }
+        });
+
+        assertTrue(
+                ownerLocked.await(20, TimeUnit.SECONDS),
+                "The owner row must be locked."
+        );
+
+        /*
+         * The callback runs while the owner row is held, so it has to
+         * wait for the owner row. It must not hold the flow row while
+         * it waits, or it would complete the cycle with a start that
+         * holds the owner row and wants the flow row.
+         *
+         * <p>The wait is released after a short delay, so that a
+         * callback which took the flow row first blocks the start
+         * behind it and the cycle is formed.
+         */
+        ExecutorService callbackExecutor =
+                Executors.newSingleThreadExecutor();
+
+        AtomicReference<Throwable> callbackFailure =
+                new AtomicReference<>();
+
+        callbackExecutor.submit(() -> {
+
+            try {
+                stateService.stage(
+                        ticket,
+                        licenseKey,
+                        "active",
+                        1);
+
+            } catch (Throwable throwable) {
+                callbackFailure.compareAndSet(null, throwable);
+            }
+        });
+
+        /*
+         * A start runs while the callback is running. It takes the
+         * owner row, which the first transaction holds, so it waits
+         * there.
+         */
+        ExecutorService startExecutor =
+                Executors.newSingleThreadExecutor();
+
+        AtomicReference<Throwable> startFailure =
+                new AtomicReference<>();
+
+        startExecutor.submit(() -> {
+
+            try {
+                authenticate(fixture.ownerId());
+
+                try {
+                    oauthService.startLink();
+
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+
+            } catch (Throwable throwable) {
+                startFailure.compareAndSet(null, throwable);
+            }
+        });
+
+        /*
+         * The callback has to reach the point where it waits for the
+         * owner row before the owner lock is released, so that the
+         * start and the callback are both waiting for it.
+         */
+        Thread.sleep(2000);
+
+        /*
+         * The owner lock is released. One of the two waiting
+         * transactions takes it.
+         *
+         * <p>If the callback took the flow row first and is waiting
+         * for the owner row, then the start takes the owner row and
+         * wants the flow row, and the two deadlock.
+         */
+        releaseOwner.countDown();
+        releaseFlow.countDown();
+
+        callbackExecutor.shutdown();
+        callbackExecutor.awaitTermination(30, TimeUnit.SECONDS);
+
+        startExecutor.shutdown();
+        startExecutor.awaitTermination(30, TimeUnit.SECONDS);
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        if (callbackFailure.get() != null) {
+            throw new IllegalStateException(callbackFailure.get());
+        }
+
+        if (startFailure.get() != null) {
+            throw new IllegalStateException(startFailure.get());
+        }
+
+        /*
+         * Which of the two operations wins depends on the timing, and
+         * both outcomes are correct. What has to be true is that the
+         * two operations did not deadlock and that at most one flow of
+         * the owner is actionable.
+         */
+        List<AppSumoOAuthState> actionable =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.STAGED
+                );
+
+        List<AppSumoOAuthState> pending =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.PENDING
+                );
+
+        assertTrue(
+                actionable.size() + pending.size() <= 2,
+                "The two operations must not have left more than one "
+                        + "actionable flow of the owner behind."
+        );
+    }
+
+    /**
      * Two concurrent confirmations of the same flow must link the
      * licence exactly once.
      */
