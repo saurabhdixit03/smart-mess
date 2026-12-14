@@ -2,9 +2,9 @@
 package com.smartmess.backend.service.intelligence.ai;
 
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
+import com.smartmess.backend.exception.LicenseEntitlementException;
 import com.smartmess.backend.security.CustomerSecurity;
 import com.smartmess.backend.service.LicenseEntitlement;
 import com.smartmess.backend.service.LicenseEntitlementResolver;
@@ -66,7 +66,7 @@ public class MenuIntelligenceTriggerService {
                 .entitlementOf(messId);
 
         if (!entitlement.menuIntelligenceEnabled()) {
-            throw new AccessDeniedException(
+            throw new LicenseEntitlementException(
                     "The menu intelligence is not available for the "
                             + "licence tier of this mess. Please upgrade "
                             + "the licence to use it."

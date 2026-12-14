@@ -7,7 +7,6 @@ import java.time.format.TextStyle;
 import java.util.List;
 import java.util.Locale;
 
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import com.smartmess.backend.dto.response.CustomerInsightsResponse;
@@ -15,6 +14,7 @@ import com.smartmess.backend.dto.response.FinancialInsightsResponse;
 import com.smartmess.backend.dto.response.MealInsightsResponse;
 import com.smartmess.backend.dto.response.MonthlyInsightsResponse;
 import com.smartmess.backend.exception.BusinessException;
+import com.smartmess.backend.exception.LicenseEntitlementException;
 import com.smartmess.backend.repository.BillRepository;
 import com.smartmess.backend.repository.MealRecordRepository;
 import com.smartmess.backend.security.CustomerSecurity;
@@ -52,7 +52,7 @@ public class InsightsServiceImpl implements InsightsService {
                 .entitlementOf(messId);
 
         if (!entitlement.advancedInsightsEnabled()) {
-            throw new AccessDeniedException(
+            throw new LicenseEntitlementException(
                     "The insights are not available for the licence "
                             + "tier of this mess. Please upgrade the "
                             + "licence to use them."

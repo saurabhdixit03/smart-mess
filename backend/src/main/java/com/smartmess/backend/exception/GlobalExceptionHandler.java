@@ -180,6 +180,26 @@ public class GlobalExceptionHandler {
         );
     }
 
+    /**
+     * A feature that the licence of the mess does not allow.
+     *
+     * <p>The message is returned, because it names the feature and
+     * tells the owner what to do. The generic refusal of an access
+     * denied exception stays generic.
+     */
+    @ExceptionHandler(LicenseEntitlementException.class)
+    public ResponseEntity<ApiResponse<Void>>
+            handleLicenseEntitlementException(
+                    LicenseEntitlementException exception,
+                    HttpServletRequest request) {
+
+        return failure(
+                HttpStatus.FORBIDDEN,
+                exception.getMessage(),
+                request
+        );
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(
             DataIntegrityViolationException exception,
