@@ -16,15 +16,18 @@
 -- database, so a status change is what stops a login, stops an
 -- existing token on the next request and refuses a WebSocket.
 --
--- No schema change is needed for it. The suspension uses the existing
--- INACTIVE value of mess_owners.status, which is a VARCHAR, so the
--- column accepts it without a migration.
+-- No schema change is needed for it. mess_owners.status is a
+-- VARCHAR, so the column accepts the SUSPENDED value without a
+-- migration.
 --
 -- The commercial licence status and the owner account status remain
 -- two different things. A licence that is deactivated revokes the
 -- access of the owner, and a licence that is reactivated restores it.
 -- What a licence never does is change the reason an owner was
--- suspended by an administrator.
+-- suspended by an administrator. That is why the licence uses the
+-- SUSPENDED value of mess_owners.status and not the INACTIVE one: a
+-- reactivation must never silently enable an account that a person
+-- disabled on purpose.
 --
 --
 -- Extends the pending OAuth flow with the fields needed to stage a

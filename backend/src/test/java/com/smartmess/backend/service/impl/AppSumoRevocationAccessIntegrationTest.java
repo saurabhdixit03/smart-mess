@@ -187,7 +187,7 @@ class AppSumoRevocationAccessIntegrationTest {
     @Test
     void aSuspendedOwnerIsRefusedEverywhere() {
 
-        Owner owner = owner(MessOwnerStatus.INACTIVE);
+        Owner owner = owner(MessOwnerStatus.SUSPENDED);
 
         assertThrows(
                 Exception.class,
@@ -325,7 +325,7 @@ class AppSumoRevocationAccessIntegrationTest {
                     jakarta.persistence.LockModeType.PESSIMISTIC_WRITE
             );
 
-            messOwner.setStatus(MessOwnerStatus.INACTIVE);
+            messOwner.setStatus(MessOwnerStatus.SUSPENDED);
 
             entityManager.flush();
 

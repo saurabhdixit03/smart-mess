@@ -67,16 +67,25 @@ public class LicenseRevocationServiceImpl
 
         MessOwner messOwner = owner.get();
 
-        if (messOwner.getStatus() == MessOwnerStatus.INACTIVE) {
+        if (messOwner.getStatus() == MessOwnerStatus.SUSPENDED) {
             /*
-             * The owner is already suspended. The suspension is
-             * idempotent, so that a repeated delivery does not change
-             * anything.
+             * The owner is already suspended by the licence. The
+             * suspension is idempotent, so that a repeated delivery
+             * does not change anything.
              */
             return;
         }
 
-        messOwner.setStatus(MessOwnerStatus.INACTIVE);
+        if (messOwner.getStatus() == MessOwnerStatus.INACTIVE) {
+            /*
+             * The owner was disabled administratively. The licence does
+             * not overwrite that, because a person decided it and only
+             * a person may undo it.
+             */
+            return;
+        }
+
+        messOwner.setStatus(MessOwnerStatus.SUSPENDED);
 
         messOwnerRepository.save(messOwner);
     }
@@ -110,8 +119,18 @@ public class LicenseRevocationServiceImpl
             return;
         }
 
+        if (messOwner.getStatus() == MessOwnerStatus.INACTIVE) {
+            /*
+             * The owner was disabled administratively. A reactivation
+             * of the licence does not enable it, because a person
+             * disabled it and only a person may undo that.
+             */
+            return;
+        }
+
         /*
-         * The owner is restored. The data of the mess was never
+         * The owner was suspended by the licence, so the
+         * reactivation restores it. The data of the mess was never
          * touched, so the mess continues with the customers, the bills
          * and the meal records it had.
          */

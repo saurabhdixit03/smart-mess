@@ -34,8 +34,12 @@ import lombok.Setter;
  * held by {@link AppSumoLicenseKey} so that a key rotation on upgrade
  * or downgrade never overwrites the previous key.
  *
- * <p>The licence status is a commercial status and is independent of
- * {@link MessOwnerStatus}.
+ * <p>The licence status is a commercial status and it is independent
+ * of {@link MessOwnerStatus}. The two are separate concerns: the
+ * licence says what the mess bought, and the owner status says whether
+ * the account may be used. A deactivated licence suspends the owner,
+ * and a reactivated licence restores an owner that the licence
+ * suspended. It never restores an owner that was disabled by a person.
  */
 @Entity
 @Table(

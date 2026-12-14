@@ -178,7 +178,7 @@ class AppSumoRevocationDatabaseIntegrationTest {
         deliver(deactivateBody(licenseKey, 2000L));
 
         assertEquals(
-                MessOwnerStatus.INACTIVE,
+                MessOwnerStatus.SUSPENDED,
                 owner(fixture).getStatus(),
                 "A refunded licence must suspend the owner."
         );
@@ -197,7 +197,7 @@ class AppSumoRevocationDatabaseIntegrationTest {
         deliver(deactivateBody(licenseKey, 2000L));
 
         assertEquals(
-                MessOwnerStatus.INACTIVE,
+                MessOwnerStatus.SUSPENDED,
                 owner(fixture).getStatus(),
                 "The owner must be suspended after the deactivation."
         );
@@ -251,7 +251,7 @@ class AppSumoRevocationDatabaseIntegrationTest {
         deliver(deactivateBody(licenseKey, 2000L));
 
         assertEquals(
-                MessOwnerStatus.INACTIVE,
+                MessOwnerStatus.SUSPENDED,
                 owner(fixture).getStatus(),
                 "The owner must be suspended."
         );
@@ -328,7 +328,7 @@ class AppSumoRevocationDatabaseIntegrationTest {
         );
 
         assertEquals(
-                MessOwnerStatus.INACTIVE,
+                MessOwnerStatus.SUSPENDED,
                 owner(fixture).getStatus(),
                 "The owner must be suspended."
         );
@@ -349,9 +349,51 @@ class AppSumoRevocationDatabaseIntegrationTest {
         deliver(deactivateBody(licenseKey, 2000L));
 
         assertEquals(
-                MessOwnerStatus.INACTIVE,
+                MessOwnerStatus.SUSPENDED,
                 owner(fixture).getStatus(),
                 "The owner must stay suspended after a repeated event."
+        );
+    }
+
+    /**
+     * A reactivation does not enable an owner that was disabled
+     * administratively.
+     *
+     * <p>The two suspensions have to stay apart. A person disabled the
+     * account, so only a person may enable it again. A licence
+     * reactivation must not silently undo that.
+     */
+    @Test
+    void aReactivationDoesNotEnableAnAdministrativelyDisabledOwner() {
+
+        String licenseKey = UUID.randomUUID().toString();
+
+        Fixture fixture = fixture(licenseKey);
+
+        disableAdministratively(fixture);
+
+        assertEquals(
+                MessOwnerStatus.INACTIVE,
+                owner(fixture).getStatus(),
+                "The owner must start out disabled by a person."
+        );
+
+        deliver(deactivateBody(licenseKey, 2000L));
+
+        assertEquals(
+                MessOwnerStatus.INACTIVE,
+                owner(fixture).getStatus(),
+                "The licence must not overwrite an administrative "
+                        + "suspension."
+        );
+
+        deliver(activateBody(licenseKey, 3000L));
+
+        assertEquals(
+                MessOwnerStatus.INACTIVE,
+                owner(fixture).getStatus(),
+                "A reactivation must not enable an owner that a person "
+                        + "disabled. Only a person may undo that."
         );
     }
 
@@ -390,6 +432,28 @@ class AppSumoRevocationDatabaseIntegrationTest {
                         + "suspend the owner. The replacement key is "
                         + "still active."
         );
+    }
+
+    /**
+     * Disables the owner the way a person would, not the way the
+     * licence does.
+     */
+    private void disableAdministratively(Fixture fixture) {
+
+        transaction.execute(tx -> {
+
+            MessOwner messOwner = entityManager.find(
+                    MessOwner.class,
+                    fixture.ownerId(),
+                    jakarta.persistence.LockModeType.PESSIMISTIC_WRITE
+            );
+
+            messOwner.setStatus(MessOwnerStatus.INACTIVE);
+
+            entityManager.flush();
+
+            return null;
+        });
     }
 
     private MessOwner owner(Fixture fixture) {

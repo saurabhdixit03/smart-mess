@@ -24,8 +24,10 @@ public interface LicenseRevocationService {
      * Suspends the owner of a mess whose licence was revoked.
      *
      * <p>The suspension is idempotent. An owner that is already
-     * suspended stays suspended, and an owner that was suspended by
-     * an administrator is not reactivated by a later event.
+     * suspended by the licence stays suspended.
+     *
+     * <p>An owner that was disabled administratively is not touched.
+     * A person decided that, and only a person may undo it.
      *
      * @param license the licence that was deactivated.
      */
@@ -37,6 +39,10 @@ public interface LicenseRevocationService {
      * <p>The owner is only restored when the licence of the mess is
      * active again. A licence that is still deactivated does not
      * restore anything.
+     *
+     * <p>An owner that was disabled administratively is not restored.
+     * A reactivation of the licence must never silently enable an
+     * account that a person disabled on purpose.
      *
      * @param license the licence that was reactivated.
      */
