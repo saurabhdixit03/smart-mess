@@ -2,6 +2,31 @@
 -- AppSumo OAuth Staging and Flow Outcome
 -- ==========================================
 --
+-- A correction to the comment of V1
+-- --------------------------------
+--
+-- The comment of V1 says that a deactivated commercial licence never
+-- changes the owner account status. That was written before the
+-- revocation of a refunded licence was implemented, and it no longer
+-- holds.
+--
+-- A deactivated licence DOES suspend the owner of the mess. It has
+-- to, otherwise a refunded licence would keep working: every
+-- authentication path of the application resolves the account from the
+-- database, so a status change is what stops a login, stops an
+-- existing token on the next request and refuses a WebSocket.
+--
+-- No schema change is needed for it. The suspension uses the existing
+-- INACTIVE value of mess_owners.status, which is a VARCHAR, so the
+-- column accepts it without a migration.
+--
+-- The commercial licence status and the owner account status remain
+-- two different things. A licence that is deactivated revokes the
+-- access of the owner, and a licence that is reactivated restores it.
+-- What a licence never does is change the reason an owner was
+-- suspended by an administrator.
+--
+--
 -- Extends the pending OAuth flow with the fields needed to stage a
 -- licence between the AppSumo callback and the owner's explicit
 -- confirmation, and with an explicit record of how the flow ended.

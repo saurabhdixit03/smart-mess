@@ -18,6 +18,8 @@ deployment needs.
 - [CORS](#cors)
 - [Concurrency and lock order](#concurrency-and-lock-order)
 - [The reconciliation](#the-reconciliation)
+- [Entitlements](#entitlements)
+- [Revocation](#revocation)
 - [Configuration](#configuration)
 - [What is deliberately not built yet](#what-is-deliberately-not-built-yet)
 
@@ -277,13 +279,29 @@ The canonical order is:
 | --- | --- |
 | `startLink()` | the owner row |
 | `stage()` | the flow row, then the owner row |
-| `confirmLink()` | the flow row, then the owner row, then the key row, then the mess row, then the licence row |
+| `confirmLink()` | the flow row, then the owner row, then the key row, then the licence row, then the mess row |
+| `link()` on its own | the owner row, then the key row, then the licence row, then the mess row |
 | `reconcileIfLinked()` | the unmatched record, then the key row |
+| the revocation | the owner row, and nothing else |
 | webhook processing | the unmatched record **or** the key row, never both |
 
 The reconciliation is the only place that takes the unmatched record
 and the key row together, and it always takes them in that order. The
 webhook and the confirmation each take at most one of the two.
+
+**The revocation takes the owner row last.** The webhook and the
+linking path already hold the key row and the licence row when they
+revoke a licence, so the owner row has to come after them. The OAuth
+confirmation takes the owner row **before** the key row, which is the
+opposite order. The two are reconciled in two ways: the linking path
+locks the owner row before the key row, so it is already in the
+canonical order, and the reconciliation defers the revocation to after
+its own commit, so it runs in a transaction that holds the owner row
+and nothing else.
+
+A cycle would have been: the reconciliation holding the key row and
+waiting for the owner row, while the confirmation held the owner row
+and waited for the key row.
 
 **The owner row is the stable per owner lock.** A locking read of the
 flow rows of an owner would lock nothing while no row matches, so two
@@ -349,6 +367,95 @@ also revokes the licence of that key, with the same rule the webhook
 applies: a key that an upgrade already replaced does not revoke its
 replacement.
 
+## Entitlements
+
+A licence turns into an entitlement, and the entitlement is what the
+application checks. The resolver is the single place where that
+happens, so the rules cannot drift apart.
+
+### The limits are configuration, not code
+
+The limits of a tier live in `app.licensing.*`, because they are a
+commercial decision and not a property of the code. A tier is changed
+by a configuration change and not by a release.
+
+**Every tier is unlimited by default.** That is deliberate. The
+pricing intent of the tiers has not been decided yet, and a licence
+may not take anything away from a mess that already had it. Setting a
+limit is an explicit, deliberate act.
+
+### What a licence grants
+
+| Rule | Behaviour |
+| --- | --- |
+| No licence | The tier of a mess without a licence, which is unlimited. |
+| An active licence | The tier of the licence. |
+| A deactivated licence | Nothing. A refunded licence never keeps the limits of a paid tier. |
+| An inactive licence | Nothing. A licence that was never activated grants nothing. |
+| An unknown tier code | Nothing. A tier the application does not know never silently gains access. |
+
+### What is enforced
+
+| Rule | Where |
+| --- | --- |
+| The customer limit | `AuthServiceImpl.registerCustomer()`, in the same transaction as the registration, so two concurrent registrations cannot both pass the check. |
+| The AI history limit | `MenuIntelligenceServiceImpl.resolveHistoricalWindow()`. The tier can only shorten the window, never extend it. |
+| The AI | `MenuIntelligenceTriggerService.triggerAnalysis()`. The check is there rather than in the controller, because the scheduler reaches the analysis through the same path. |
+| The advanced insights | `InsightsServiceImpl.getMonthlyInsights()`. |
+
+The scheduler skips a mess whose tier does not allow the AI, so that
+the AI budget of the application is not spent on a mess that is not
+entitled to it.
+
+### The refusal
+
+A tier refusal is a commercial answer and the owner has to be able to
+act on it, so it returns a **403 with a message** that names the
+feature and tells the owner to upgrade the licence. It is a
+`LicenseEntitlementException`, not a generic access denied exception,
+because the generic refusal of that exception is right for a
+permission problem and must not leak why the access was denied.
+
+## Revocation
+
+A deactivated licence **suspends the owner of the mess**. It has to,
+otherwise a refunded licence would keep working.
+
+The suspension is a status change and nothing else. Every
+authentication path of the application resolves the account from the
+database, so the status change reaches all three:
+
+| Path | How it is refused |
+| --- | --- |
+| The login | `AuthServiceImpl.loginOwner()` refuses an owner that is not active. |
+| An existing token | `JwtAuthenticationFilter` resolves the account on every request, so the token stops working on the next request. No token blacklist is needed. |
+| A WebSocket connection | `WebSocketAuthInterceptor` resolves the account on CONNECT, so the connection is refused. |
+
+The status uses the **existing `INACTIVE` value** of
+`MessOwnerStatus`, which is a `VARCHAR` column. **No migration is
+needed** and no new account status is introduced.
+
+**No customer data is touched.** A suspension never deletes a
+customer, a bill, a meal record or a payment. The data of a refunded
+mess stays exactly where it is, so a reactivation restores the mess
+with its history intact.
+
+A reactivation restores the owner. It only does so when the licence is
+active again, so a licence that is still deactivated restores nothing.
+
+The suspension is idempotent, so a repeated delivery does not change
+anything. A deactivate for a key that an upgrade already replaced does
+not suspend the owner, because the replacement key is still active.
+
+### The lock order of the revocation
+
+The revocation locks the **owner row and nothing else**. The
+reconciliation defers it to after its own commit, and the linking path
+locks the owner row before the key row. Locking the owner row inside
+the reconciliation would have placed it after the key row, while the
+OAuth confirmation takes the owner row before the key row, and the two
+would have deadlocked.
+
 ## Configuration
 
 | Variable | Required | Purpose |
@@ -363,9 +470,28 @@ replacement.
 | `APPSUMO_ACTIVATION_ENTRY_URL` | yes | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
 | `APPSUMO_SECURE_COOKIES` | in production | `true` in production, `false` for local development over plain HTTP. |
 
+The frontend needs the activation page as well:
+
+| Variable | Purpose |
+| --- | --- |
+| `VITE_APPSUMO_ACTIVATION_URL` | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
+
 The endpoints themselves are constants of the AppSumo contract and are
 not meant to be changed. They are configurable only so that a test can
 point the client at a stub.
+
+### The tier limits
+
+| Property | Meaning |
+| --- | --- |
+| `app.licensing.none.*` | The limits of a mess without a licence. |
+| `app.licensing.tier1.*` | The limits of the first paid tier. |
+| `app.licensing.tier2.*` | The limits of the second paid tier. |
+| `app.licensing.tier3.*` | The limits of the third paid tier. |
+
+Each tier has `max-customers`, `max-history-months`,
+`menu-intelligence-enabled` and `advanced-insights-enabled`. A
+negative number means "no limit".
 
 ### Partner Portal setup
 
@@ -390,17 +516,14 @@ above debug in `application.properties`.
 This milestone is the licensing foundation. The following is
 deliberately absent, and none of it should be added by accident:
 
-- **No entitlement engine.** A licence that is linked does not yet
-  grant anything. The tier is stored so that the entitlement milestone
-  has it, but nothing reads it.
-- **No account suspension.** A deactivated licence does not suspend an
-  owner. `MessOwnerStatus` is untouched, and a deactivated licence
-  never affects authentication.
+- **No tier limits in the default configuration.** The mechanism is
+  there and it is enforced, but every tier is unlimited until the
+  pricing intent is decided. See [Entitlements](#entitlements).
 - **No automatic accounts.** A webhook never creates a Mess or a
   MessOwner, and a licence is never attached to an account from an
   AppSumo payload.
-- **No frontend page.** The backend endpoints and the API client
-  contract exist. The Settings page that uses them is a separate
-  milestone.
-- **No tier limits.** The tier is stored as it is reported. Nothing
-  interprets it.
+- **No licence dashboard.** The licence appears in one place, the
+  owner settings. There is no licence management, no key history
+  screen and no support console.
+- **No refresh token.** The access token is used once, inside the
+  callback, and the licence is stored rather than the token.
