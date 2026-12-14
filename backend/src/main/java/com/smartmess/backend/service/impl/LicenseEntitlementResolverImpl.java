@@ -67,22 +67,34 @@ public class LicenseEntitlementResolverImpl
             return LicenseTier.NONE;
         }
 
-        return tierOfCode(license.get().getTierCode());
+        return tierOfLicense(license.get());
+    }
+
+    /**
+     * The tier of a licence.
+     *
+     * <p>A licence that is not active has no tier. The tier of a
+     * deactivated or never activated licence is not read, because a
+     * licence that grants nothing must not report a paid tier.
+     */
+    private LicenseTier tierOfLicense(MessLicense license) {
+
+        if (license.getLicenseStatus() != LicenseStatus.ACTIVE) {
+            return LicenseTier.NONE;
+        }
+
+        return tierOfCode(license.getTierCode());
     }
 
     private LicenseEntitlement entitlementOf(MessLicense license) {
 
-        if (license.getLicenseStatus() != LicenseStatus.ACTIVE) {
-            /*
-             * A licence that is not active grants nothing. The tier of
-             * a deactivated licence is not read, because a refunded
-             * licence must not keep the limits of a paid tier.
-             */
-            return tierProperties.entitlementOf(LicenseTier.NONE);
-        }
-
+        /*
+         * A licence that is not active grants nothing. The tier of a
+         * deactivated licence is not read, because a refunded licence
+         * must not keep the limits of a paid tier.
+         */
         return tierProperties.entitlementOf(
-                tierOfCode(license.getTierCode())
+                tierOfLicense(license)
         );
     }
 

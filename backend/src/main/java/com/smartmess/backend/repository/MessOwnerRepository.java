@@ -67,4 +67,12 @@ public interface MessOwnerRepository extends JpaRepository<MessOwner, Long> {
     Optional<MessOwner> findByMess_MessIdForUpdate(
             @Param("messId") Long messId
     );
+
+    /**
+     * The owner of a mess.
+     *
+     * <p>Used to read the owner of a mess without taking a lock, for
+     * example to check whether an account is suspended.
+     */
+    Optional<MessOwner> findByMess_MessId(Long messId);
 }
