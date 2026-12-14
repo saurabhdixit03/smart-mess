@@ -49,9 +49,16 @@ public interface AppSumoOAuthStateService {
     /**
      * Confirms a staged flow after its licence was linked.
      *
+     * <p>The method runs in the caller's transaction, so that the
+     * confirmation and the licence are committed together. Confirming
+     * it in a separate transaction would commit the confirmation
+     * before the licence existed, and a concurrent confirmation would
+     * then find the flow confirmed and return before the licence was
+     * linked.
+     *
      * @param stateId the identifier of the flow.
      */
-    void confirm(Long stateId);
+    void confirmInCurrentTransaction(Long stateId);
 
     /**
      * Marks the staged flows of an owner that have expired.

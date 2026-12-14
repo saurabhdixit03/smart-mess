@@ -8,6 +8,7 @@ import java.util.Base64;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.smartmess.backend.config.AppSumoProperties;
@@ -215,9 +216,15 @@ public class AppSumoOAuthStateServiceImpl
     }
 
     @Override
-    @Transactional
-    public void confirm(Long stateId) {
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void confirmInCurrentTransaction(Long stateId) {
 
+        /*
+         * The propagation is mandatory, so the method refuses to run
+         * without a transaction. The confirmation has to be committed
+         * together with the licence, or a concurrent confirmation
+         * could find the flow confirmed before the licence existed.
+         */
         AppSumoOAuthState state = stateRepository
                 .findByIdForUpdate(stateId)
                 .orElseThrow(() -> new BusinessException(

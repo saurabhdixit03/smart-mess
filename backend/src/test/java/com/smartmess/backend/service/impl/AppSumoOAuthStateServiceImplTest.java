@@ -307,7 +307,7 @@ class AppSumoOAuthStateServiceImplTest {
         when(stateRepository.findByIdForUpdate(STATE_ID))
                 .thenReturn(Optional.of(state));
 
-        service.confirm(STATE_ID);
+        service.confirmInCurrentTransaction(STATE_ID);
 
         assertEquals(
                 AppSumoOAuthFlowStatus.CONFIRMED,

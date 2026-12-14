@@ -403,7 +403,7 @@ class AppSumoOAuthServiceImplTest {
         assertTrue(result.linked());
         assertTrue(result.reconciled());
 
-        verify(stateService).confirm(STATE_ID);
+        verify(stateService).confirmInCurrentTransaction(STATE_ID);
     }
 
     @Test

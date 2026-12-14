@@ -104,8 +104,24 @@ public class AppSumoLicenseLinkServiceImpl
 
         String lookupHash = cipher.lookupHash(licenseKey);
 
+        /*
+         * The key row is locked before the licence is read.
+         *
+         * <p>Two concurrent confirmations of the same licence would
+         * otherwise both find no licence and both create one. The
+         * key row is the resource they contend for, because the
+         * lookup hash of a key is unique across the whole schema, so
+         * the second one waits for the first and then finds the key
+         * that the first created.
+         *
+         * <p>The key lock is always taken before the unmatched
+         * record lock, which is the canonical order. The
+         * reconciliation service owns the unmatched lock together
+         * with the key lock, so the two can never wait for each
+         * other.
+         */
         Optional<AppSumoLicenseKey> existing =
-                keyRepository.findByKeyLookupHash(lookupHash);
+                keyRepository.findByKeyLookupHashForUpdate(lookupHash);
 
         if (existing.isPresent()) {
 
@@ -138,8 +154,28 @@ public class AppSumoLicenseLinkServiceImpl
             );
         }
 
+        /*
+         * The mess row is locked before the licence is read.
+         *
+         * <p>The mess row always exists, so the lock is always
+         * acquired. It is the stable lock for the licence of a mess,
+         * because a locking read of the licence row would lock
+         * nothing while the licence does not exist yet, and two
+         * concurrent links to the same mess would both create one.
+         *
+         * <p>The key lock is taken before the mess lock, and the
+         * unmatched lock is always the last one, so the order is key,
+         * mess, unmatched. The reconciliation service takes the
+         * unmatched lock before the key lock, so the two transactions
+         * do not hold the same pair in opposite orders.
+         */
+        Mess mess = messRepository.findByIdForUpdate(messId)
+                .orElseThrow(() -> new BusinessException(
+                        "The mess could not be found."
+                ));
+
         Optional<MessLicense> existingLicense =
-                licenseRepository.findByMess_MessId(messId);
+                licenseRepository.findByMess_MessIdForUpdate(messId);
 
         if (existingLicense.isPresent()) {
             /*
@@ -152,11 +188,6 @@ public class AppSumoLicenseLinkServiceImpl
                             + "Disconnect it before linking another one."
             );
         }
-
-        Mess mess = messRepository.findById(messId)
-                .orElseThrow(() -> new BusinessException(
-                        "The mess could not be found."
-                ));
 
         MessLicense license = new MessLicense();
 

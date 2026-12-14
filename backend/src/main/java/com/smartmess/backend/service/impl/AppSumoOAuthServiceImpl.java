@@ -307,11 +307,15 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
         );
 
         /*
-         * The flow is confirmed only after the licence was linked.
-         * A failure above leaves the flow staged, so the owner can
-         * retry.
+         * The flow is confirmed in the same transaction as the link.
+         *
+         * <p>Confirming it in a separate transaction would commit the
+         * confirmation before the licence was committed, so a second
+         * concurrent confirmation would find the flow confirmed and
+         * return before the licence existed.
          */
-        stateService.confirm(state.getAppSumoOAuthStateId());
+        stateService.confirmInCurrentTransaction(
+                state.getAppSumoOAuthStateId());
 
         return linked;
     }
