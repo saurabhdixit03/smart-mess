@@ -8,6 +8,8 @@ import java.util.Optional;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,8 +29,12 @@ import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
 import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
 import com.smartmess.backend.repository.MessLicenseRepository;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
+import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
 import com.smartmess.backend.service.AppSumoSignatureVerifier;
 import com.smartmess.backend.service.AppSumoWebhookService;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Processes AppSumo webhook deliveries.
@@ -66,6 +72,11 @@ public class AppSumoWebhookServiceImpl
 
     private static final int MAX_BODY_BYTES = 1_048_576;
 
+    private static final Logger log =
+            LoggerFactory.getLogger(
+                    AppSumoWebhookServiceImpl.class
+            );
+
     private final AppSumoSignatureVerifier signatureVerifier;
 
     private final AppSumoLicenseEventRepository eventRepository;
@@ -78,6 +89,8 @@ public class AppSumoWebhookServiceImpl
 
     private final AppSumoLicenseKeyCipher cipher;
 
+    private final AppSumoLicenseReconciliationService reconciliationService;
+
     private final ObjectMapper objectMapper;
 
     private final Clock clock;
@@ -89,6 +102,7 @@ public class AppSumoWebhookServiceImpl
             AppSumoUnmatchedLicenseKeyRepository unmatchedKeyRepository,
             MessLicenseRepository licenseRepository,
             AppSumoLicenseKeyCipher cipher,
+            AppSumoLicenseReconciliationService reconciliationService,
             ObjectMapper objectMapper,
             Clock clock) {
 
@@ -98,6 +112,7 @@ public class AppSumoWebhookServiceImpl
         this.unmatchedKeyRepository = unmatchedKeyRepository;
         this.licenseRepository = licenseRepository;
         this.cipher = cipher;
+        this.reconciliationService = reconciliationService;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -229,83 +244,23 @@ public class AppSumoWebhookServiceImpl
      * <p>The ordering watermark of the unmatched key is transferred to
      * the linked key record, so that an event recorded while the key
      * was unmatched, for example a deactivation, is not lost.
+     *
+     * <p>The reconciliation itself is performed by
+     * {@link AppSumoLicenseReconciliationService}, which acquires the
+     * unmatched record lock before the linked key lock. Keeping both
+     * locks in one service is what stops the webhook transaction and
+     * the OAuth confirmation transaction from waiting for each other.
      */
     @Override
-    @Transactional
     public boolean reconcileUnmatchedKey(String licenseKey) {
 
         if (licenseKey == null || licenseKey.isBlank()) {
             return false;
         }
 
-        Optional<AppSumoUnmatchedLicenseKey> unmatched =
-                unmatchedKeyRepository.findByKeyLookupHash(
-                        cipher.lookupHash(licenseKey)
-                );
-
-        if (unmatched.isEmpty()) {
-            return false;
-        }
-
-        AppSumoUnmatchedLicenseKey record =
-                lockUnmatchedKey(unmatched.get());
-
-        if (record.getReconciledAt() != null) {
-            /*
-             * The key was reconciled already. Reconciling twice would
-             * move the watermark backwards.
-             */
-            return false;
-        }
-
-        Optional<AppSumoLicenseKey> linked =
-                keyRepository.findByKeyLookupHash(
-                        cipher.lookupHash(licenseKey)
-                );
-
-        if (linked.isEmpty()) {
-            /*
-             * The key is still not linked to a licence.
-             */
-            return false;
-        }
-
-        AppSumoLicenseKey keyRecord = lockKey(linked.get());
-
-        /*
-         * The watermark of the unmatched key is only transferred when
-         * it is newer than the watermark of the linked key. The
-         * linked key may already have received newer events.
-         */
-        if (record.getLastEventCreatedAt() != null
-                && (keyRecord.getLastEventCreatedAt() == null
-                        || record.getLastEventCreatedAt()
-                                > keyRecord.getLastEventCreatedAt())) {
-
-            keyRecord.setLastEventCreatedAt(
-                    record.getLastEventCreatedAt()
-            );
-
-            keyRecord.setLastEventRank(record.getLastEventRank());
-            keyRecord.setLastEventType(record.getLastEventType());
-
-            /*
-             * The unmatched record carried a deactivation, so the
-             * linked key must not be active.
-             */
-            if (record.getLastEventType() != null
-                    && LicenseEventType.DEACTIVATE.name()
-                            .equals(record.getLastEventType())) {
-
-                keyRecord.setKeyStatus(LicenseKeyStatus.DEACTIVATED);
-
-                keyRecord.setDeactivatedAt(LocalDateTime.now(clock));
-            }
-        }
-
-        record.setReconciledAt(LocalDateTime.now(clock));
-
-        return true;
+        return reconciliationService.reconcileIfLinked(
+                cipher.lookupHash(licenseKey)
+        );
     }
 
     /**
@@ -766,6 +721,23 @@ public class AppSumoWebhookServiceImpl
 
         advanceWatermark(unmatched, event);
 
+        /*
+         * The key may have been linked to a licence while this event
+         * was being processed, for example by an OAuth confirmation
+         * that ran concurrently. The unmatched watermark must then be
+         * transferred to the linked key, otherwise a deactivation
+         * recorded in that window would be lost and a refunded
+         * licence would stay active.
+         *
+         * The reconciliation runs after this transaction has
+         * committed, in its own transaction, so that it never holds
+         * the unmatched record lock while it waits for the key record
+         * lock. Acquiring the two locks in the opposite order in two
+         * different transactions would deadlock them against each
+         * other.
+         */
+        scheduleReconciliationAfterCommit(lookupHash);
+
         event.setProcessingStatus(LicenseEventProcessingStatus.APPLIED);
 
         event.setDetail(
@@ -774,6 +746,77 @@ public class AppSumoWebhookServiceImpl
         );
 
         return Outcome.APPLIED;
+    }
+
+    /**
+     * Schedules a reconciliation attempt for after the current
+     * transaction has committed.
+     *
+     * <p>The attempt is a no-op when the key is still not linked. It
+     * is also repeated by the scheduled sweep, so a reconciliation
+     * that is missed because the process stopped between the commit
+     * and this callback is still retried later.
+     *
+     * <p>The lookup hash is passed on rather than the complete key,
+     * so that the complete key never has to be held while the
+     * reconciliation runs.
+     */
+    private void scheduleReconciliationAfterCommit(
+            String keyLookupHash) {
+
+        if (!TransactionSynchronizationManager
+                .isSynchronizationActive()) {
+
+            /*
+             * There is no transaction to wait for. The call is made
+             * directly, which starts its own transaction.
+             */
+            try {
+                reconciliationService.reconcileIfLinked(
+                        keyLookupHash
+                );
+
+            } catch (RuntimeException exception) {
+                log.warn(
+                        "The reconciliation of an unmatched AppSumo "
+                                + "license key failed.",
+                        exception
+                );
+            }
+
+            return;
+        }
+
+        TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+
+                    @Override
+                    public void afterCommit() {
+
+                        try {
+                            reconciliationService.reconcileIfLinked(
+                                    keyLookupHash
+                            );
+
+                        } catch (RuntimeException exception) {
+                            /*
+                             * The delivery is already acknowledged and
+                             * must not fail because of a reconciliation
+                             * that did not run. The scheduled sweep
+                             * retries it.
+                             */
+                            log.warn(
+                                    "The reconciliation of an unmatched "
+                                            + "AppSumo license key failed "
+                                            + "after the webhook delivery. "
+                                            + "The scheduled sweep will "
+                                            + "retry it.",
+                                    exception
+                            );
+                        }
+                    }
+                }
+        );
     }
 
     /**

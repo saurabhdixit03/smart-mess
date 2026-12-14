@@ -1,0 +1,154 @@
+package com.smartmess.backend.service.impl;
+
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.smartmess.backend.entity.AppSumoLicenseKey;
+import com.smartmess.backend.entity.AppSumoUnmatchedLicenseKey;
+import com.smartmess.backend.enums.LicenseEventType;
+import com.smartmess.backend.enums.LicenseKeyStatus;
+import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
+import com.smartmess.backend.repository.AppSumoUnmatchedLicenseKeyRepository;
+import com.smartmess.backend.service.AppSumoLicenseReconciliationService;
+
+/**
+ * Moves the ordering watermark of an unmatched license key onto the
+ * key record the key has since been linked to.
+ *
+ * <h2>Why the reconciliation is a separate service</h2>
+ *
+ * <p>The reconciliation needs two locks: the unmatched record and
+ * the linked key record. The webhook processing transaction already
+ * holds the unmatched record lock, and the OAuth confirmation
+ * transaction already holds the key record lock. If either of them
+ * acquired the second lock as well, the two transactions would wait
+ * for each other and deadlock.
+ *
+ * <p>This service therefore acquires both locks itself, in one
+ * fixed order, and it is called from outside the transactions that
+ * produce the state it reconciles. The webhook transaction and the
+ * OAuth transaction each acquire at most one of the two locks.
+ *
+ * <h2>Why the reads are locking reads</h2>
+ *
+ * <p>The lookups are pessimistic write reads. A pessimistic read in
+ * InnoDB is a current read, so it sees the latest committed data
+ * rather than the snapshot the calling transaction started with.
+ * That is what lets the reconciliation find a key that a concurrent
+ * transaction committed after the caller took its snapshot, which is
+ * exactly the race the reconciliation exists to close.
+ */
+@Service
+public class AppSumoLicenseReconciliationServiceImpl
+        implements AppSumoLicenseReconciliationService {
+
+    private final AppSumoUnmatchedLicenseKeyRepository unmatchedRepository;
+
+    private final AppSumoLicenseKeyRepository keyRepository;
+
+    private final Clock clock;
+
+    public AppSumoLicenseReconciliationServiceImpl(
+            AppSumoUnmatchedLicenseKeyRepository unmatchedRepository,
+            AppSumoLicenseKeyRepository keyRepository,
+            Clock clock) {
+
+        this.unmatchedRepository = unmatchedRepository;
+        this.keyRepository = keyRepository;
+        this.clock = clock;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean reconcileIfLinked(String keyLookupHash) {
+
+        if (keyLookupHash == null || keyLookupHash.isBlank()) {
+            return false;
+        }
+
+        /*
+         * The unmatched record is locked FIRST. The key record is
+         * locked second. This order is the canonical one and is never
+         * reversed.
+         */
+        Optional<AppSumoUnmatchedLicenseKey> unmatched =
+                unmatchedRepository.findByKeyLookupHashForUpdate(
+                        keyLookupHash
+                );
+
+        if (unmatched.isEmpty()) {
+            /*
+             * The key was never seen while it was unlinked. There is
+             * nothing to reconcile, and nothing is marked as
+             * reconciled, so a later call can still transfer a
+             * watermark that has since been recorded.
+             */
+            return false;
+        }
+
+        AppSumoUnmatchedLicenseKey record = unmatched.get();
+
+        if (record.getReconciledAt() != null) {
+            /*
+             * The key was reconciled already. Reconciling twice would
+             * move the watermark backwards.
+             */
+            return false;
+        }
+
+        Optional<AppSumoLicenseKey> linked =
+                keyRepository.findByKeyLookupHashForUpdate(keyLookupHash);
+
+        if (linked.isEmpty()) {
+            /*
+             * The key is still not linked to a licence. The unmatched
+             * record is deliberately left unreconciled, so that the
+             * reconciliation is retried when the key is linked.
+             */
+            return false;
+        }
+
+        AppSumoLicenseKey keyRecord = linked.get();
+
+        /*
+         * The watermark of the unmatched key is only transferred when
+         * it is newer than the watermark of the linked key. The
+         * linked key may already have received newer events.
+         */
+        if (record.getLastEventCreatedAt() != null
+                && (keyRecord.getLastEventCreatedAt() == null
+                        || record.getLastEventCreatedAt()
+                                > keyRecord.getLastEventCreatedAt())) {
+
+            keyRecord.setLastEventCreatedAt(
+                    record.getLastEventCreatedAt()
+            );
+
+            keyRecord.setLastEventRank(record.getLastEventRank());
+
+            keyRecord.setLastEventType(record.getLastEventType());
+
+            /*
+             * The unmatched record carried a deactivation, so the
+             * linked key must not be active.
+             */
+            if (record.getLastEventType() != null
+                    && LicenseEventType.DEACTIVATE.name()
+                            .equals(record.getLastEventType())) {
+
+                keyRecord.setKeyStatus(LicenseKeyStatus.DEACTIVATED);
+
+                keyRecord.setDeactivatedAt(LocalDateTime.now(clock));
+            }
+        }
+
+        record.setReconciledAt(LocalDateTime.now(clock));
+
+        return true;
+    }
+}

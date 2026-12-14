@@ -61,4 +61,26 @@ public interface AppSumoLicenseKeyRepository
     Optional<AppSumoLicenseKey> findByIdForUpdate(
             @Param("keyId") Long keyId
     );
+
+    /*
+     * The locking lookup of a key by its lookup hash.
+     *
+     * <p>A pessimistic read in InnoDB is a current read, so it sees
+     * the latest committed data rather than the snapshot the calling
+     * transaction started with. That is what lets the reconciliation
+     * find a key that a concurrent transaction committed after the
+     * caller took its snapshot.
+     *
+     * <p>This method acquires the key record lock. It must always be
+     * acquired AFTER the unmatched record lock, never before it.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT k
+            FROM AppSumoLicenseKey k
+            WHERE k.keyLookupHash = :keyLookupHash
+            """)
+    Optional<AppSumoLicenseKey> findByKeyLookupHashForUpdate(
+            @Param("keyLookupHash") String keyLookupHash
+    );
 }

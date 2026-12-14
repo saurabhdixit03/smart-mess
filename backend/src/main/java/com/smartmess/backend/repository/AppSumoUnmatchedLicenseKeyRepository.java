@@ -31,6 +31,29 @@ public interface AppSumoUnmatchedLicenseKeyRepository
     List<AppSumoUnmatchedLicenseKey> findByReconciledAtIsNull();
 
     /*
+     * The locking lookup of an unmatched key.
+     *
+     * <p>A pessimistic read in InnoDB is a current read, so it sees
+     * the latest committed data rather than the snapshot the calling
+     * transaction started with. That is what lets the reconciliation
+     * find a record that a concurrent transaction committed after the
+     * caller took its snapshot.
+     *
+     * <p>This method acquires the unmatched record lock. It must
+     * never be combined with a lock on the linked key record in the
+     * opposite order.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT k
+            FROM AppSumoUnmatchedLicenseKey k
+            WHERE k.keyLookupHash = :keyLookupHash
+            """)
+    Optional<AppSumoUnmatchedLicenseKey> findByKeyLookupHashForUpdate(
+            @Param("keyLookupHash") String keyLookupHash
+    );
+
+    /*
      * Used inside a short transaction to read and update the ordering
      * watermark of an unmatched key, so that concurrent deliveries
      * for the same key cannot both advance it.
