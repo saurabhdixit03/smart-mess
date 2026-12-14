@@ -1,0 +1,133 @@
+package com.smartmess.backend.service;
+
+import java.util.List;
+
+/**
+ * The AppSumo OAuth account linking flow.
+ *
+ * <p>AppSumo initiates the OAuth redirect. The customer activates a
+ * licence on AppSumo, AppSumo consents on the customer's behalf and
+ * redirects to the configured OAuth Redirect URL with an
+ * authorization code. The partner never constructs an authorization
+ * URL and AppSumo never returns a partner generated state, so the
+ * correlation between a callback and the owner who started it is
+ * established by a ticket this service issues.
+ *
+ * <p>The flow has two stages. The callback exchanges the code and
+ * stages the licence. The authenticated owner then confirms the
+ * staged licence. The callback is reached by a browser redirect and
+ * carries no customer token, so it must never be able to link a
+ * licence on its own.
+ */
+public interface AppSumoOAuthService {
+
+    /**
+     * Starts a linking attempt for the authenticated owner.
+     *
+     * <p>The attempt is recorded against the owner and their mess, and
+     * a single use correlation ticket is issued. The ticket is
+     * returned to the caller, which delivers it to the browser in a
+     * cookie.
+     *
+     * @return the issued ticket and its expiry.
+     */
+    AppSumoLinkStart startLink();
+
+    /**
+     * Handles the AppSumo callback.
+     *
+     * <p>The authorization code is exchanged and the licence is
+     * retrieved and staged. Nothing is linked. The method never
+     * issues a customer token, because linking is not a login.
+     *
+     * @param code         the authorization code from the redirect.
+     * @param ticket       the correlation ticket the flow was started
+     *                     with.
+     * @return the staged licence.
+     */
+    AppSumoStagedLicense stageLicense(String code, String ticket);
+
+    /**
+     * Confirms a staged licence for the authenticated owner.
+     *
+     * <p>The licence is linked to the owner's mess in one
+     * transaction. The confirmation is idempotent for a flow that was
+     * already confirmed by the same owner.
+     *
+     * @param stateId the identifier of the staged flow.
+     * @return the linked licence.
+     */
+    AppSumoLinkedLicense confirmLink(Long stateId);
+
+    /**
+     * The staged licences of the authenticated owner.
+     *
+     * <p>Only a flow that is staged and has not expired is returned,
+     * because only such a flow can still be confirmed.
+     *
+     * @return the actionable staged licences.
+     */
+    List<AppSumoStagedLicense> pendingLinks();
+
+    /**
+     * The licence of the authenticated owner's mess, if it has one.
+     *
+     * @return the licence, or null when the mess has none.
+     */
+    AppSumoLinkedLicense currentLicense();
+
+    /**
+     * The result of starting a linking attempt.
+     *
+     * @param ticket    the single use correlation ticket.
+     * @param expiresAt when the ticket stops being usable.
+     */
+    record AppSumoLinkStart(
+            String ticket,
+            java.time.LocalDateTime expiresAt
+    ) {
+    }
+
+    /**
+     * A licence that has been retrieved but not yet linked.
+     *
+     * <p>The complete license key is never part of the result. Only a
+     * masked form of it is shown, so that a screen can identify the
+     * licence without the key ever reaching the client.
+     *
+     * @param stateId  the identifier of the staged flow.
+     * @param maskedKey the masked license key.
+     * @param status   the license status reported by AppSumo.
+     * @param tier     the tier, when AppSumo reported one.
+     * @param stagedAt when the licence was staged.
+     * @param expiresAt when the flow stops being usable.
+     */
+    record AppSumoStagedLicense(
+            Long stateId,
+            String maskedKey,
+            String status,
+            Integer tier,
+            java.time.LocalDateTime stagedAt,
+            java.time.LocalDateTime expiresAt
+    ) {
+    }
+
+    /**
+     * A licence that has been linked to a mess.
+     *
+     * @param linked       whether the licence is linked.
+     * @param status       the license status.
+     * @param tierCode     the tier code.
+     * @param reconciled   whether an unmatched watermark was
+     *                     transferred onto the linked key.
+     * @param maskedKey    the masked license key.
+     */
+    record AppSumoLinkedLicense(
+            boolean linked,
+            String status,
+            String tierCode,
+            boolean reconciled,
+            String maskedKey
+    ) {
+    }
+}
