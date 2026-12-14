@@ -1,0 +1,406 @@
+# AppSumo Licensing
+
+How the AppSumo licence is connected to a Smart Mess, and why the flow
+is shaped the way it is.
+
+The document is the reference for the licensing implementation. It
+covers the verified AppSumo contract, the OAuth account linking flow,
+the concurrency rules the code relies on, and the configuration the
+deployment needs.
+
+## Contents
+
+- [The verified AppSumo contract](#the-verified-appsumo-contract)
+- [What AppSumo does not provide](#what-appsumo-does-not-provide)
+- [The account linking flow](#the-account-linking-flow)
+- [The state model](#the-state-model)
+- [The correlation ticket](#the-correlation-ticket)
+- [CORS](#cors)
+- [Concurrency and lock order](#concurrency-and-lock-order)
+- [The reconciliation](#the-reconciliation)
+- [Configuration](#configuration)
+- [What is deliberately not built yet](#what-is-deliberately-not-built-yet)
+
+## The verified AppSumo contract
+
+Everything in this section was verified against the official AppSumo
+documentation and the published AppSumo partner guide. It is not
+inferred from a third party example.
+
+| Claim | Source |
+| --- | --- |
+| The OAuth redirect is initiated by AppSumo, not by the partner. The customer activates a licence on AppSumo, AppSumo consents and redirects to the registered OAuth Redirect URL with `?code=`. | [Connect to AppSumo](https://docs.licensing.appsumo.com/licensing/licensing__connect.html), [OAuth getting started](https://docs.licensing.appsumo.com/licensing/licensing__getting_started.html) |
+| The token endpoint is `POST https://appsumo.com/openid/token/`. | [OAuth getting started](https://docs.licensing.appsumo.com/licensing/licensing__getting_started.html) |
+| The token request takes `client_id`, `client_secret`, `code`, `redirect_uri` and `grant_type=authorization_code`. The `redirect_uri` has to match the registered one exactly. | [OAuth next steps](https://docs.licensing.appsumo.com/licensing/licensing__next_steps.html) |
+| The token response carries `access_token`, `token_type` (`bearer`), `expires_in` (`3600`), `refresh_token` and `id_token`. | [OAuth getting started](https://docs.licensing.appsumo.com/licensing/licensing__getting_started.html) |
+| The OAuth licence endpoint is `GET https://appsumo.com/openid/license_key/?access_token=…`. It answers with `license_key`, `status` and `scopes`. | [OAuth next steps](https://docs.licensing.appsumo.com/licensing/licensing__next_steps.html) |
+| The licence status is one of `active`, `inactive` or `deactivated`. | [Licensing API reference](https://docs.licensing.appsumo.com/api/api__license.html) |
+| The Licensing API v2 base is `https://api.licensing.appsumo.com/v2/`. The API key travels in the `X-AppSumo-Licensing-Key` header. | [API getting started](https://docs.licensing.appsumo.com/api/api__getting_started.html) |
+| `GET /v2/licenses/:license_key` answers with the licence, including a `tier` and ISO-8601 `created_at` and `updated_at`. | [Licensing API reference](https://docs.licensing.appsumo.com/api/api__license.html) |
+| The Licensing API is limited to 20 requests per minute. | [API overview](https://docs.licensing.appsumo.com/api/api__overview.html) |
+| The API key **is** the webhook private key. | [Licensing guide](https://docs.licensing.appsumo.com/) |
+| A `401` from the licence endpoint means the access token expired. A `403` means a mismatched `redirect_uri`, a used or expired `code`, or wrong credentials. | [OAuth next steps](https://docs.licensing.appsumo.com/licensing/licensing__next_steps.html) |
+
+### Two consequences for the implementation
+
+**The tier does not come from the OAuth response.** The OAuth licence
+response has no tier. The tier is read from the Licensing API, which
+is a separate call with the API key. The tier is therefore a nice to
+have at staging time: a failure of that call does not stop the flow,
+and the tier is read again when the licence is confirmed.
+
+**The access token expires after an hour, and that does not matter
+here.** The token is used once, inside the callback, to read the
+licence. The licence is stored, not the token. No refresh token is
+needed for the v1 linking flow, so none is stored and none is
+refreshed.
+
+## What AppSumo does not provide
+
+These three absences shape the whole design. Each one was verified,
+not assumed.
+
+**There is no partner constructed authorization URL.** No official
+source describes an endpoint the partner calls to start an OAuth flow
+against AppSumo. The partner cannot start the flow itself.
+
+**There is no `state` parameter.** AppSumo neither sends a `state` to
+the partner nor returns one in the callback. The classic OAuth
+round trip, where the partner generates a `state`, sends it and gets
+it back, is not available here.
+
+**There is no email in the OAuth response.** The response carries the
+licence key, not the identity of the customer. A licence therefore
+cannot be attached to an account from the OAuth response, and a
+webhook never carries an email either, so an account is never inferred
+from an AppSumo payload.
+
+The first two absences are why the flow has a partner issued ticket and
+two stages. The third is why the licence belongs to a Mess and has to
+be confirmed by an authenticated owner.
+
+## The account linking flow
+
+Registration by email and password stays the primary way into Smart
+Mess. Linking a licence is optional and happens afterwards, from the
+Settings page of an authenticated owner.
+
+### Stage one, the owner starts the linking
+
+```
+Owner  Frontend            Backend                     AppSumo
+  |       |                    |                          |
+  |       | POST /api/appsumo/license/link/start          |
+  |       |-------------------->|                          |
+  |       |                    |                          |
+  |       |                    | lock the owner row       |
+  |       |                    | supersede the older flow |
+  |       |                    | create the PENDING flow  |
+  |       |                    |                          |
+  |       | 204 + Set-Cookie   |                          |
+  |       |<--------------------|                          |
+  |       |                    |                          |
+  |       | redirect the owner to the activation page     |
+  |       |------------------------------------------>|
+```
+
+The backend answers `204 No Content`. It does not return the ticket in
+the body. The ticket travels in an `HttpOnly` cookie, so a script on
+the page cannot read it.
+
+The owner is then sent to `APPSUMO_ACTIVATION_ENTRY_URL`. That is the
+AppSumo page the customer activates the licence from. AppSumo then
+redirects back to the registered OAuth Redirect URL.
+
+### Stage two, AppSumo calls the callback
+
+```
+AppSumo  Backend                                      Database
+   |          |                                            |
+   | GET /api/appsumo/oauth/callback?code=...              |
+   |----------->|                                            |
+   |          | exchange the code for a token              |
+   |          | read the licence with the token            |
+   |          | read the tier from the Licensing API       |
+   |          |                                            |
+   |          | lock the flow row                          |
+   |          | reject the flow if it was superseded       |
+   |          | store the licence encrypted, as STAGED     |
+   |          |                                            |
+   |          | 302 back to the frontend, cookie cleared   |
+   |<----------|                                            |
+```
+
+The callback is the only public endpoint of the flow. It correlates
+itself with the pending flow through the ticket in the cookie, and it
+never links anything. It only stages the licence, encrypted, on the
+pending flow.
+
+### Stage three, the owner confirms
+
+```
+Owner  Frontend            Backend                     Database
+  |       |                    |                          |
+  |       | GET /api/appsumo/license/link/pending         |
+  |       |-------------------->|                          |
+  |       |  the staged licence, masked                   |
+  |       |<--------------------|                          |
+  |       |                    |                          |
+  |       | POST /api/appsumo/license/link/confirm         |
+  |       |-------------------->|                          |
+  |       |                    | lock the flow row        |
+  |       |                    | lock the owner row       |
+  |       |                    | lock the key row         |
+  |       |                    | lock the mess row        |
+  |       |                    | lock the licence row     |
+  |       |                    |                          |
+  |       |                    | read the current status  |
+  |       |                    | and tier from AppSumo    |
+  |       |                    |                          |
+  |       |                    | create the licence       |
+  |       |                    | create the key           |
+  |       |                    | reconcile                |
+  |       |                    | confirm the flow         |
+  |       |                    |                          |
+  |       | 200, linked        |                          |
+  |       |<--------------------|                          |
+```
+
+The confirmation is the only step that links a licence, and it only
+runs for an authenticated owner. The callback never issues a JWT. This
+is account linking, not registration and not a login.
+
+The staged licence is shown to the owner in a masked form, so the
+complete key never leaves the server.
+
+## The state model
+
+The flow status is an explicit column, `flow_status`, rather than an
+inference from `consumed_at`. A flow that was confirmed and a flow
+that expired are different outcomes, and only a confirmed flow may
+report that a licence is linked.
+
+| Status | Meaning | Can it be confirmed? |
+| --- | --- | --- |
+| `PENDING` | The owner started a linking attempt and no callback arrived yet. | No. |
+| `STAGED` | The callback staged a licence. The owner may confirm it. | Yes, while it has not expired. |
+| `CONFIRMED` | The licence was linked. | It is idempotent for the owner who confirmed it. |
+| `EXPIRED` | The flow passed its expiry before it was confirmed. | No. It never reports a linked licence. |
+| `SUPERSEDED` | A newer attempt of the same owner replaced this flow. | No. |
+
+The transitions are:
+
+```
+PENDING ──▶ STAGED ──▶ CONFIRMED
+   │           │
+   │           ├──▶ EXPIRED      (the staging sweep)
+   │           │
+   │           └──▶ SUPERSEDED   (a newer attempt of the same owner)
+   │
+   └──▶ SUPERSEDED               (a newer attempt of the same owner)
+```
+
+Every transition to a terminal status clears the staged material. The
+lookup hash of the staged licence is cleared as well, so a row that
+can no longer be confirmed never occupies the lookup hash of a key.
+
+A confirmation of an `EXPIRED` or a `SUPERSEDED` flow is refused, and
+the refusal never reports a linked licence. Only a `CONFIRMED` flow
+returns `linked: true`.
+
+## The correlation ticket
+
+The ticket is the answer to the two absences at once: AppSumo returns
+no `state`, and the backend has no server side session.
+
+A ticket is 32 bytes of `SecureRandom`, encoded as base64url without
+padding. The backend stores only the hash of the ticket, so a dump of
+the table does not yield a usable ticket.
+
+The ticket travels in a cookie:
+
+| Attribute | Value | Why |
+| --- | --- | --- |
+| `HttpOnly` | on | A script on the page cannot read it. |
+| `Secure` | on in production | The ticket must not travel over plain HTTP. |
+| `SameSite` | `Lax` | The callback is a top level navigation from AppSumo, which `Lax` allows. |
+| `Path` | `/api/appsumo` | The cookie is only sent to the AppSumo endpoints. |
+| `Max-Age` | the expiry of the flow | The cookie dies with the flow. |
+
+The callback clears the cookie as soon as it has staged the licence.
+
+### Why the cookie alone is not enough
+
+The cookie protects the ticket, not the decision. An attacker who can
+make a victim visit a URL can make the victim send the cookie, which
+is what login CSRF does. So the ticket identifies the flow, and the
+**owner** authorises the link, in a separate step, in a separate
+request, with the bearer token.
+
+Two things follow:
+
+- The callback never links anything. It only stages, and only for a
+  flow that the ticket names.
+- The confirmation checks that the owner of the flow is the owner who
+  is asking. A flow of another owner is refused without revealing
+  anything about it.
+
+The ticket is also single use. A callback for a flow that is already
+`STAGED` returns the staged licence unchanged, because the
+authorization code is single use and cannot be exchanged a second
+time.
+
+## CORS
+
+The credentialed CORS configuration is scoped to the AppSumo paths
+only. The general configuration does not allow credentials.
+
+**This depends on registration order.** `UrlBasedCorsConfigurationSource`
+returns the *first* mapping that matches, in the order the mappings
+were registered. It does not merge them and it does not prefer the
+more specific one. A general `/**` registered before `/api/appsumo/**`
+would shadow the AppSumo mapping completely.
+
+`CorsConfig` therefore registers the AppSumo mapping first and the
+general mapping second. There is a test that fails if the order is
+reversed.
+
+## Concurrency and lock order
+
+The licensing code takes part in several transactions that can run at
+the same time. They contend for rows, and a cycle in the lock order
+would deadlock them.
+
+The canonical order is:
+
+| Transaction | Locks, in order |
+| --- | --- |
+| `startLink()` | the owner row |
+| `stage()` | the flow row, then the owner row |
+| `confirmLink()` | the flow row, then the owner row, then the key row, then the mess row, then the licence row |
+| `reconcileIfLinked()` | the unmatched record, then the key row |
+| webhook processing | the unmatched record **or** the key row, never both |
+
+The reconciliation is the only place that takes the unmatched record
+and the key row together, and it always takes them in that order. The
+webhook and the confirmation each take at most one of the two.
+
+**The owner row is the stable per owner lock.** A locking read of the
+flow rows of an owner would lock nothing while no row matches, so two
+concurrent starts would both create an actionable flow. The owner row
+always exists, so the lock is always acquired and the two attempts
+serialise. The second one supersedes the first.
+
+**The mess row is the stable per mess lock.** The same reasoning
+applies to the licence of a mess: a locking read of the licence row
+would lock nothing while the licence does not exist yet.
+
+**The reads are current reads.** A pessimistic read in InnoDB is a
+current read, so it sees the latest committed data rather than the
+snapshot the transaction started with. A plain read would let a
+concurrent link that committed after the snapshot go unnoticed, and two
+links to the same mess would both create a licence. This was a real
+defect during the implementation, and the locking reads are what
+prevent it.
+
+**The confirmation and the licence are committed together.** The flow
+is confirmed in the transaction of the link, with a mandatory
+propagation. Confirming it in a separate transaction would commit the
+confirmation before the licence existed, and a concurrent confirmation
+would then find the flow confirmed and return before the licence was
+linked.
+
+## The reconciliation
+
+A webhook for a licence key that is not linked yet is recorded as an
+unmatched event, with the ordering watermark of the event. It is
+acknowledged rather than rejected, because rejecting a validly signed
+delivery makes AppSumo retry the same body.
+
+When the licence is linked afterwards, the unmatched record has to be
+transferred onto the linked key. This is the reconciliation.
+
+**It runs after the commit, never inside the linking transaction.** The
+linking transaction already holds the key row lock, and the
+reconciliation needs the unmatched record lock as well. Taking the two
+in opposite orders in two transactions is a deadlock. The
+reconciliation therefore runs in its own transaction, after the
+commit, where it takes the unmatched record before the key.
+
+**Both producers schedule it.** The webhook schedules it after it
+writes an unmatched event, and the link schedules it after it commits a
+licence. Whichever commits last wins the race, and the reconciliation
+reads the current state of both rows, so the watermark is transferred
+correctly in either order.
+
+**The sweep is the durable net.** An after commit callback is lost if
+the process stops between the commit and the callback. The
+reconciliation sweep reads the records that are still unreconciled and
+retries them every `APPSUMO_RECONCILIATION_SWEEP_MINUTES`. A
+reconciliation that was missed is therefore not lost.
+
+**The watermark is the authority.** The reconciliation only transfers a
+watermark that is newer than the one the key already carries, so a
+reconciliation can never move a key backwards. The webhook path is the
+only writer of the watermark.
+
+**The licence follows the key.** A deactivation transferred onto a key
+also revokes the licence of that key, with the same rule the webhook
+applies: a key that an upgrade already replaced does not revoke its
+replacement.
+
+## Configuration
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `APPSUMO_ENABLED` | yes | Turns the integration on. |
+| `APPSUMO_PRIVATE_KEY` | yes | The webhook private key. It is also the API key of the Licensing API. |
+| `APPSUMO_ENCRYPTION_KEY` | yes | 32 bytes, base64. Encrypts the licence keys at rest. |
+| `APPSUMO_LOOKUP_HASH_KEY` | yes | At least 32 bytes, base64. Computes the lookup hash. Independent of the encryption key. |
+| `APPSUMO_CLIENT_ID` | yes | The OAuth client id from the Partner Portal. |
+| `APPSUMO_CLIENT_SECRET` | yes | The OAuth client secret from the Partner Portal. |
+| `APPSUMO_REDIRECT_URI` | yes | The registered OAuth Redirect URL. It has to match the Portal exactly. |
+| `APPSUMO_ACTIVATION_ENTRY_URL` | yes | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
+| `APPSUMO_SECURE_COOKIES` | in production | `true` in production, `false` for local development over plain HTTP. |
+
+The endpoints themselves are constants of the AppSumo contract and are
+not meant to be changed. They are configurable only so that a test can
+point the client at a stub.
+
+### Partner Portal setup
+
+1. Register the product and obtain the API key, which is also the
+   webhook private key.
+2. Register the OAuth Redirect URL. It has to match
+   `APPSUMO_REDIRECT_URI` exactly, including the scheme, the host and
+   the path. A mismatch is refused with a `403`.
+3. Set the activation entry URL, so that the owner knows where to go.
+
+### Secrets in the logs
+
+The JDK HTTP client logs the request line and every request header at
+debug level. The AppSumo Licensing API is called with the licence key
+in the path and the API key in a header, so that log line would carry
+both secrets whenever debug logging was enabled. The level of
+`sun.net.www.protocol.http.HttpURLConnection` is therefore raised
+above debug in `application.properties`.
+
+## What is deliberately not built yet
+
+This milestone is the licensing foundation. The following is
+deliberately absent, and none of it should be added by accident:
+
+- **No entitlement engine.** A licence that is linked does not yet
+  grant anything. The tier is stored so that the entitlement milestone
+  has it, but nothing reads it.
+- **No account suspension.** A deactivated licence does not suspend an
+  owner. `MessOwnerStatus` is untouched, and a deactivated licence
+  never affects authentication.
+- **No automatic accounts.** A webhook never creates a Mess or a
+  MessOwner, and a licence is never attached to an account from an
+  AppSumo payload.
+- **No frontend page.** The backend endpoints and the API client
+  contract exist. The Settings page that uses them is a separate
+  milestone.
+- **No tier limits.** The tier is stored as it is reported. Nothing
+  interprets it.
