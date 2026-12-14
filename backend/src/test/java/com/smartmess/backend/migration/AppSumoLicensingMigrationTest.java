@@ -142,10 +142,10 @@ class AppSumoLicensingMigrationTest {
         MigrateResult result = flyway.migrate();
 
         assertEquals(
-                3,
+                4,
                 result.migrationsExecuted,
-                "Exactly the V1, V2 and V3 migrations must be applied "
-                        + "on top of the version 0 baseline."
+                "Exactly the V1, V2, V3 and V4 migrations must be "
+                        + "applied on top of the version 0 baseline."
         );
     }
 
@@ -547,6 +547,158 @@ class AppSumoLicensingMigrationTest {
         );
 
         assertEquals("varbinary(512)", type);
+    }
+
+    @Test
+    void theV4MigrationAddsTheOAuthStagingColumns() {
+
+        assertTrue(
+                columnExists(
+                        "appsumo_oauth_states",
+                        "flow_status",
+                        "varchar(20)"),
+                "The flow outcome column must exist."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_oauth_states",
+                        "license_key_ciphertext",
+                        "varbinary(512)"),
+                "The staged ciphertext column must exist and be wide "
+                        + "enough for an encrypted key."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_oauth_states",
+                        "staged_license_status",
+                        "varchar(20)"),
+                "The staged status column must exist."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_oauth_states",
+                        "staged_license_tier",
+                        "int"),
+                "The staged tier column must exist."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_oauth_states",
+                        "staged_at",
+                        "datetime(6)"),
+                "The staged timestamp column must exist."
+        );
+    }
+
+    @Test
+    void theFlowStatusColumnDefaultsToPending() {
+
+        String defaultValue = jdbc.queryForObject(
+                "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ?",
+                String.class,
+                TEST_DATABASE,
+                "appsumo_oauth_states",
+                "flow_status"
+        );
+
+        assertEquals(
+                "PENDING",
+                defaultValue,
+                "A flow must start as PENDING without a backfill."
+        );
+    }
+
+    @Test
+    void theStagedLookupHashIsNotUnique() {
+
+        /*
+         * The staged lookup hash is cleared when a flow reaches a
+         * terminal state, so its occupancy is bounded by the number of
+         * in-flight flows. A unique index here would turn a stale row
+         * into a permanent lockout for that licence.
+         *
+         * The uniqueness of a linked licence is enforced by
+         * uk_appsumo_license_keys_lookup_hash instead.
+         */
+        Integer uniqueCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ? AND NON_UNIQUE = 0",
+                Integer.class,
+                TEST_DATABASE,
+                "appsumo_oauth_states",
+                "license_key_lookup_hash"
+        );
+
+        assertEquals(
+                0,
+                uniqueCount,
+                "The staged lookup hash must not carry a unique index."
+        );
+    }
+
+    @Test
+    void theV4MigrationAddsNoTableAndModifiesNoExistingColumn() {
+
+        /*
+         * V4 only extends appsumo_oauth_states. The earlier
+         * migrations must be untouched, so their tables keep exactly
+         * the columns they had.
+         */
+        assertFalse(
+                tableExists("appsumo_staged_licenses"),
+                "The staged licence must live on the flow row, so no "
+                        + "second table is created."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_license_keys",
+                        "key_ciphertext",
+                        "varbinary(512)"),
+                "V1 columns must be untouched by V4."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_license_events",
+                        "payload_fingerprint",
+                        "varchar(64)"),
+                "V2 columns must be untouched by V4."
+        );
+
+        assertTrue(
+                columnExists(
+                        "appsumo_license_events",
+                        "unmatched_license_key_record_id",
+                        "bigint"),
+                "V3 columns must be untouched by V4."
+        );
+    }
+
+    private boolean columnExists(
+            String table,
+            String column,
+            String type) {
+
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                        + "AND COLUMN_NAME = ? AND COLUMN_TYPE = ?",
+                Integer.class,
+                TEST_DATABASE,
+                table,
+                column,
+                type
+        );
+
+        return count != null && count > 0;
     }
 
     private void assertEnumColumn(String table, String column) {
