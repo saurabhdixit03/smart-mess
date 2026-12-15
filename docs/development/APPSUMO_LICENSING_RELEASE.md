@@ -156,6 +156,12 @@ Three things are registered in the AppSumo Partner Portal.
    is refused by AppSumo with a `403`, and it fails during the
    callback, not during the start.
 
+   AppSumo validates the Redirect URL by sending a plain GET to it
+   with no payload, and it requires a `200` that does not redirect.
+   The callback endpoint answers that probe with a `200` and changes
+   nothing. A request that carries an authorization code is a real
+   callback and keeps its existing behaviour.
+
 The activation entry URL is the page a customer activates a licence
 from. The frontend sends the owner there, so it has to be set in the
 frontend environment and not only in the Portal.

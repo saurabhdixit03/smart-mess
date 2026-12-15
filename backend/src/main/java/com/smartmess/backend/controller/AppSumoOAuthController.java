@@ -134,6 +134,13 @@ public class AppSumoOAuthController {
      * has been staged. The redirect carries the identifier of the
      * staged flow, which is an opaque database identifier. It never
      * carries the ticket or the license key.
+     *
+     * <p>A request that carries neither an authorization code nor an
+     * error is the validation probe the Partner Portal sends before
+     * it saves the OAuth Redirect URL. It is answered with a plain
+     * 200 and nothing else, because the Portal requires a 200 that
+     * does not redirect. The probe reaches no service and changes
+     * nothing.
      */
     @GetMapping("/oauth/callback")
     public ResponseEntity<Void> callback(
@@ -147,6 +154,30 @@ public class AppSumoOAuthController {
              * so the browser is sent back to the settings page.
              */
             return redirectToSettings("cancelled");
+        }
+
+        if (isBlank(code)) {
+            /*
+             * The AppSumo Partner Portal validates the OAuth Redirect
+             * URL with a plain GET that carries no payload, and it
+             * requires a 200 that does not redirect. The probe has no
+             * authorization code, so it is not a callback and must
+             * not be treated as one.
+             *
+             * <p>The probe also carries no ticket, because the ticket
+             * only exists in the browser of an owner who started a
+             * linking. A request that does carry the ticket is a
+             * malformed callback and is still refused below, so a
+             * stolen ticket cannot be turned into a success by
+             * leaving out the code.
+             *
+             * <p>Nothing is staged, no state is consumed and no user
+             * data changes, because the request never reaches the
+             * service.
+             */
+            if (ticketFrom(request) == null) {
+                return ResponseEntity.ok().build();
+            }
         }
 
         String ticket = ticketFrom(request);
@@ -169,6 +200,10 @@ public class AppSumoOAuthController {
             );
         }
 
+        /*
+         * The code is present and the ticket correlates this callback
+         * with the owner who started the flow.
+         */
         oauthService.stageLicense(code, ticket);
 
         ResponseCookie cleared = ResponseCookie.from(
@@ -298,6 +333,16 @@ public class AppSumoOAuthController {
 
     private String frontendUrl() {
         return frontendUrl;
+    }
+
+    /**
+     * Checks that a request parameter carries a value.
+     *
+     * @return true when the value is null or contains only
+     *         whitespace.
+     */
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private ResponseEntity<Void> redirectToSettings(String outcome) {

@@ -2,12 +2,14 @@ package com.smartmess.backend.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -248,6 +250,102 @@ class AppSumoOAuthControllerTest {
         mockMvc.perform(get("/api/appsumo/oauth/callback")
                         .cookie(new Cookie("sm_oauth_ticket", TICKET)))
                 .andExpect(status().isBadRequest());
+
+        verify(oauthService, never())
+                .stageLicense(anyString(), any());
+    }
+
+    /**
+     * The AppSumo Partner Portal validates the OAuth Redirect URL with
+     * a plain GET that carries no payload, and it requires a 200 that
+     * does not redirect.
+     */
+    @Test
+    void theRedirectUrlValidationProbeIsAnsweredWithTwoHundred()
+            throws Exception {
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback"))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertNull(
+                        result.getResponse().getHeader(HttpHeaders.LOCATION),
+                        "The validation must not redirect."
+                ));
+
+        verify(oauthService, never())
+                .stageLicense(anyString(), any());
+    }
+
+    /**
+     * The probe changes nothing. It must not stage a licence, and it
+     * must not reach the service at all.
+     */
+    @Test
+    void theValidationProbeNeverStagesAnything() throws Exception {
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback"))
+                .andExpect(status().isOk());
+
+        verifyNoInteractions(oauthService);
+    }
+
+    /**
+     * A request that carries the ticket but no code is not a
+     * validation probe. It is a malformed callback, and it stays a
+     * rejected one, so that leaving out the code cannot turn a
+     * ticket into a success.
+     */
+    @Test
+    void aCallbackWithTheTicketButWithoutACodeIsStillRejected()
+            throws Exception {
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback")
+                        .cookie(new Cookie("sm_oauth_ticket", TICKET)))
+                .andExpect(status().isBadRequest());
+
+        verify(oauthService, never())
+                .stageLicense(anyString(), any());
+    }
+
+    /**
+     * A real callback keeps its behaviour. The code is staged and the
+     * browser goes back to the frontend.
+     */
+    @Test
+    void aRealCallbackStillStagesTheLicenceAndRedirects()
+            throws Exception {
+
+        when(oauthService.stageLicense(eq("a-code"), eq(TICKET)))
+                .thenReturn(new AppSumoStagedLicense(
+                        1L,
+                        "********",
+                        "active",
+                        1,
+                        LocalDateTime.now(),
+                        LocalDateTime.now().plusMinutes(15)
+                ));
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback")
+                        .param("code", "a-code")
+                        .cookie(new Cookie("sm_oauth_ticket", TICKET)))
+                .andExpect(status().isFound());
+
+        verify(oauthService).stageLicense("a-code", TICKET);
+    }
+
+    /**
+     * A callback that carries a code but no ticket is still refused,
+     * so the endpoint remains no sink for a bare authorization code.
+     */
+    @Test
+    void aCallbackWithACodeButWithoutTheTicketIsStillRejected()
+            throws Exception {
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback")
+                        .param("code", "a-code"))
+                .andExpect(status().isBadRequest());
+
+        verify(oauthService, never())
+                .stageLicense(anyString(), any());
     }
 
     @Test
