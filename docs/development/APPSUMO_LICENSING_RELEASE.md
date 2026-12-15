@@ -367,6 +367,39 @@ not work.
 
 ## What to check when something goes wrong
 
+### A known failure of the frontend test suite
+
+The frontend test suite has one failing test, and it is **not** part
+of the licensing work.
+
+`MenuInsightsRender.test.tsx > renders the analytics summary and every
+tab` fails with `Cannot read properties of null (reading 'useState')`.
+
+The cause is that the test renders a component that uses a hook, and
+the server renderer of the repository cannot render one. The test
+environment has no DOM, so the rendering check uses
+`renderToStaticMarkup` of `react-dom/server`, and the two copies of
+React that the module graph produces do not share their dispatcher:
+the renderer writes the dispatcher into one copy and the component
+reads it from the other, so the read returns `null`.
+
+`CombinationAnalyticsPanel` is the only component of the menu
+intelligence that uses a hook. Every other component of that area is
+stateless, which is why every other rendering test passes.
+
+The failure was confirmed to be **pre-existing**: the file was last
+changed by `8a28413 feat: split menu intelligence into statistics and
+AI insights views`, and no licensing commit has ever touched that
+directory.
+
+The fix belongs to the frontend test infrastructure and not to the
+licensing work. The options that were tried and did **not** work are
+`resolve.dedupe`, `server.deps.inline`, `ssr.noExternal` and an
+explicit alias of the React package. A DOM environment would work, but
+it is a new dependency.
+
+### The licensing failures
+
 | Symptom | What it usually means |
 | --- | --- |
 | The start reports that the activation page is not configured | `VITE_APPSUMO_ACTIVATION_URL` is not set in the build, or the frontend was not rebuilt. |
