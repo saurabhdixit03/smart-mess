@@ -23,6 +23,11 @@ deployment needs.
 - [Configuration](#configuration)
 - [What is deliberately not built yet](#what-is-deliberately-not-built-yet)
 
+The deployment guide is a separate document:
+[AppSumo Licensing — Release Guide](APPSUMO_LICENSING_RELEASE.md). It
+lists the environment variables, the Partner Portal configuration, the
+deployment order and the end to end verification.
+
 ## The verified AppSumo contract
 
 Everything in this section was verified against the official AppSumo
@@ -397,6 +402,41 @@ replacement.
 
 ## Entitlements
 
+### The messes that are not on AppSumo
+
+A mess that never linked a licence is **not** restricted by the
+integration. It gets the tier `NONE`, and the limits of `NONE` are the
+limits the application applied before the licensing integration
+existed.
+
+That is true for the whole of the tier table, because every tier is
+unlimited by default. The mechanism is enforced, so a limit takes
+effect as soon as one is configured.
+
+Two rules make the default safe:
+
+- **`app.licensing.none.*` is the fallback of every unknown tier.** A
+  licence of a tier the application does not know, such as a tier 4
+  that AppSumo adds later, gets the limits of `NONE` and not the
+  limits of the highest known tier.
+- **A disabled integration changes nothing.** When
+  `APPSUMO_ENABLED` is `false`, the resolver returns the tier `NONE`
+  for every mess, whatever the tier configuration says. A
+  configuration that was written while the integration was on cannot
+  take anything away from a mess while the integration is off.
+
+A mess with a licence that was refunded is a different case. It is
+suspended, so it loses access entirely, and the revocation is
+enforced by the status of the owner rather than by the entitlement.
+See [Revocation](#revocation).
+
+**The decision that is still open:** whether a mess that is not on
+AppSumo keeps its full access forever, or whether the tiers are meant
+to differentiate the paid tiers only, with the unlinked mess keeping
+what it has. The implementation does the latter today, and changing
+it is a change of the limits of `app.licensing.none.*` and not a
+change of the code.
+
 A licence turns into an entitlement, and the entitlement is what the
 application checks. The resolver is the single place where that
 happens, so the rules cannot drift apart.
@@ -411,6 +451,26 @@ by a configuration change and not by a release.
 pricing intent of the tiers has not been decided yet, and a licence
 may not take anything away from a mess that already had it. Setting a
 limit is an explicit, deliberate act.
+
+The tier of a licence is the integer that AppSumo reports, so a
+licence of tier 2 uses the limits of `app.licensing.tier2.*`. The
+mapping is `TIER_<n>`, and a tier the application does not know, such
+as a tier 4 that AppSumo adds later, falls back to the limits of
+`none`, so a new tier never silently gains access.
+
+The exact configuration of a tier is four properties:
+
+```properties
+app.licensing.tier1.max-customers=-1
+app.licensing.tier1.max-history-months=-1
+app.licensing.tier1.menu-intelligence-enabled=true
+app.licensing.tier1.advanced-insights-enabled=true
+```
+
+A negative number means "no limit". The limits that the application
+reads are `max-customers` and `max-history-months`, and the two
+switches are `menu-intelligence-enabled` and
+`advanced-insights-enabled`.
 
 ### What a licence grants
 
@@ -459,9 +519,16 @@ database, so the status change reaches all three:
 | An existing token | `JwtAuthenticationFilter` resolves the account on every request, so the token stops working on the next request. No token blacklist is needed. |
 | A WebSocket connection | `WebSocketAuthInterceptor` resolves the account on CONNECT, so the connection is refused. |
 
-The status uses the **existing `INACTIVE` value** of
-`MessOwnerStatus`, which is a `VARCHAR` column. **No migration is
-needed** and no new account status is introduced.
+The status uses the **`SUSPENDED` value** of `MessOwnerStatus`,
+which is distinct from the existing `INACTIVE` value. `INACTIVE` is
+an administrative suspension, which only a person may undo, and
+`SUSPENDED` is a commercial suspension, which a reactivation of the
+licence undoes. Keeping them apart matters, because a reactivation
+must never silently enable an account that a person disabled on
+purpose.
+
+The column is a `VARCHAR(20)`, so **no migration is needed** for the
+new value.
 
 **No customer data is touched.** A suspension never deletes a
 customer, a bill, a meal record or a payment. The data of a refunded
@@ -469,7 +536,8 @@ mess stays exactly where it is, so a reactivation restores the mess
 with its history intact.
 
 A reactivation restores the owner. It only does so when the licence is
-active again, so a licence that is still deactivated restores nothing.
+active again, so a licence that is still deactivated restores nothing,
+and it never restores an owner that was suspended administratively.
 
 The suspension is idempotent, so a repeated delivery does not change
 anything. A deactivate for a key that an upgrade already replaced does
@@ -479,10 +547,24 @@ not suspend the owner, because the replacement key is still active.
 
 The revocation locks the **owner row and nothing else**. The
 reconciliation defers it to after its own commit, and the linking path
-locks the owner row before the key row. Locking the owner row inside
-the reconciliation would have placed it after the key row, while the
+does not lock the owner row at all. Locking the owner row inside the
+reconciliation would have placed it after the key row, while the
 OAuth confirmation takes the owner row before the key row, and the two
 would have deadlocked.
+
+The revocation runs in two variants, because the two callers are in
+different places. The variant that joins the caller's transaction is
+used when the caller already holds the locks. The variant that runs in
+a transaction of its own is used from the after commit callback of the
+reconciliation, where the transaction of the caller has already
+ended.
+
+The revocation never reads the licence. The caller decides which mess
+is affected and passes the mess id, because the licence is detached by
+the time the after commit callback runs, and reading its lazy
+association there would fail. A failure in that callback would be
+swallowed, and the licence would stay revoked while the owner kept
+using the application.
 
 ## Configuration
 
@@ -495,7 +577,8 @@ would have deadlocked.
 | `APPSUMO_CLIENT_ID` | yes | The OAuth client id from the Partner Portal. |
 | `APPSUMO_CLIENT_SECRET` | yes | The OAuth client secret from the Partner Portal. |
 | `APPSUMO_REDIRECT_URI` | yes | The registered OAuth Redirect URL. It has to match the Portal exactly. |
-| `APPSUMO_ACTIVATION_ENTRY_URL` | yes | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
+| `FRONTEND_URL` | yes | The address of the Smart Mess frontend. The OAuth callback redirects the browser back to it. |
+| `APPSUMO_ACTIVATION_ENTRY_URL` | no | The AppSumo page a customer activates a licence from. The **frontend** owns the redirect to it, so the backend does not read this value. It is kept for the deployments that already set it. |
 | `APPSUMO_SECURE_COOKIES` | in production | `true` in production, `false` for local development over plain HTTP. |
 
 The frontend needs the activation page as well:
@@ -538,6 +621,19 @@ in the path and the API key in a header, so that log line would carry
 both secrets whenever debug logging was enabled. The level of
 `sun.net.www.protocol.http.HttpURLConnection` is therefore raised
 above debug in `application.properties`.
+
+There is a second route, and it is the one that bites in production.
+The exception of the underlying HTTP client puts the requested URI
+into its message, and the global exception handler prints the whole
+cause chain of an unexpected exception. The URI of the Licensing API
+call holds the licence key in its path, and the URI of the OAuth
+licence endpoint holds the access token in its query, so every outage
+of the licensing service would have put a licence key or an access
+token into the log.
+
+The cause of a failed call is therefore kept **without its message**.
+The type of the failure is still available to an operator, because
+that is what tells an unreachable service from a refused request.
 
 ## What is deliberately not built yet
 
