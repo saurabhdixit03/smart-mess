@@ -68,12 +68,26 @@ public class AppSumoOAuthController {
 
     private final AppSumoProperties properties;
 
+    /*
+     * The address of the Smart Mess frontend.
+     *
+     * <p>The browser is sent back to the frontend after the callback,
+     * so that the owner can confirm the staged licence. The address
+     * is configuration and not a constant, because the frontend is
+     * deployed separately and its address is not the same in every
+     * environment.
+     */
+    private final String frontendUrl;
+
     public AppSumoOAuthController(
             AppSumoOAuthService oauthService,
-            AppSumoProperties properties) {
+            AppSumoProperties properties,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${app.frontend.url}") String frontendUrl) {
 
         this.oauthService = oauthService;
         this.properties = properties;
+        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
     }
 
     /**
@@ -167,14 +181,20 @@ public class AppSumoOAuthController {
                 .maxAge(0)
                 .build();
 
+        /*
+         * The browser goes back to the settings page of Smart Mess.
+         * The licence is staged at this point and the owner has to
+         * confirm it there. It is not linked yet.
+         *
+         * <p>The activation page is where the owner came from, so
+         * sending the browser back there would start the whole flow
+         * again.
+         */
         return ResponseEntity
                 .status(HttpStatus.FOUND)
                 .location(
                         java.net.URI.create(
-                                properties.getActivationEntryUrl().isBlank()
-                                        ? frontendUrl()
-                                        : properties.getActivationEntryUrl()
-                                        + "?linked=true"
+                                frontendUrl() + "?appsumo=staged"
                         )
                 )
                 .header(HttpHeaders.SET_COOKIE, cleared.toString())
@@ -277,7 +297,7 @@ public class AppSumoOAuthController {
     }
 
     private String frontendUrl() {
-        return "https://smart-mess-client.onrender.com";
+        return frontendUrl;
     }
 
     private ResponseEntity<Void> redirectToSettings(String outcome) {

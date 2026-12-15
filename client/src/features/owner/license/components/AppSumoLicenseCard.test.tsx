@@ -46,6 +46,7 @@ function render(
       pending={[]}
       loading={false}
       error={null}
+      outcome={null}
       starting={false}
       confirming={false}
       onStart={() => {}}
@@ -101,6 +102,27 @@ describe("AppSumoLicenseCard", () => {
     expect(markup).toContain("Licence ready to link");
     expect(markup).toContain("Link Licence");
     expect(markup).toContain("Tier 2");
+  });
+
+  it("shows the outcome of a callback that staged a licence", () => {
+    const markup = render({
+      outcome: "staged",
+    });
+
+    expect(markup).toContain(
+      "The licence was retrieved from AppSumo."
+    );
+    expect(markup).toContain('role="status"');
+  });
+
+  it("shows the outcome of a cancelled callback", () => {
+    const markup = render({
+      outcome: "cancelled",
+    });
+
+    expect(markup).toContain(
+      "The AppSumo authorisation was cancelled."
+    );
   });
 
   it("shows the error of a failed request", () => {

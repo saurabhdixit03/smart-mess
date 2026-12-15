@@ -52,7 +52,10 @@ import jakarta.servlet.http.Cookie;
  * response body, the reachability of the callback without a customer
  * token and the shape of the responses.
  */
-@WebMvcTest(AppSumoOAuthController.class)
+@WebMvcTest(
+        controllers = AppSumoOAuthController.class,
+        properties = "app.frontend.url=http://localhost:5173"
+)
 @Import({
         SecurityConfig.class,
         AppSumoProperties.class,
@@ -180,6 +183,50 @@ class AppSumoOAuthControllerTest {
                     assertFalse(
                             location.contains(TICKET),
                             "The redirect must not carry the ticket."
+                    );
+                });
+    }
+
+    /**
+     * The browser goes back to the frontend, where the owner confirms
+     * the staged licence.
+     *
+     * <p>It must not go back to the activation page. That is where
+     * the owner came from, so sending the browser back there would
+     * start the whole flow again.
+     */
+    @Test
+    void theCallbackRedirectsBackToTheFrontend() throws Exception {
+
+        when(oauthService.stageLicense(eq("a-code"), eq(TICKET)))
+                .thenReturn(new AppSumoStagedLicense(
+                        1L,
+                        "********",
+                        "active",
+                        1,
+                        LocalDateTime.now(),
+                        LocalDateTime.now().plusMinutes(15)
+                ));
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback")
+                        .param("code", "a-code")
+                        .cookie(new Cookie("sm_oauth_ticket", TICKET)))
+                .andExpect(status().isFound())
+                .andExpect(result -> {
+                    String location = result.getResponse()
+                            .getHeader(HttpHeaders.LOCATION);
+
+                    assertTrue(
+                            location.startsWith(
+                                    "http://localhost:5173"),
+                            "The browser must go back to the frontend, "
+                                    + "but it went to " + location
+                    );
+
+                    assertTrue(
+                            location.contains("appsumo=staged"),
+                            "The frontend must know that a licence is "
+                                    + "waiting to be confirmed."
                     );
                 });
     }

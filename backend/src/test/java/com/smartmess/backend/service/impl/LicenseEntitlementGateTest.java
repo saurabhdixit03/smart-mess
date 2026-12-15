@@ -143,11 +143,17 @@ class LicenseEntitlementGateTest {
                         "TIER_3"
                 )));
 
+        com.smartmess.backend.config.AppSumoProperties properties =
+                new com.smartmess.backend.config.AppSumoProperties();
+
+        properties.setEnabled(true);
+
         LicenseEntitlementResolverImpl resolver =
                 new LicenseEntitlementResolverImpl(
                         licenseRepository,
                         new com.smartmess.backend.config
-                                .LicenseTierProperties()
+                                .LicenseTierProperties(),
+                        properties
                 );
 
         assertEquals(

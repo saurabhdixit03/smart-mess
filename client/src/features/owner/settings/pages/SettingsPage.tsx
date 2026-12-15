@@ -225,6 +225,7 @@ export default function SettingsPage() {
     pending: appSumoPending,
     loading: appSumoLoading,
     error: appSumoError,
+    outcome: appSumoOutcome,
     starting: appSumoStarting,
     confirming: appSumoConfirming,
     start: startAppSumoLinking,
@@ -612,6 +613,7 @@ export default function SettingsPage() {
           pending={appSumoPending}
           loading={appSumoLoading}
           error={appSumoError}
+          outcome={appSumoOutcome}
           starting={appSumoStarting}
           confirming={appSumoConfirming}
           onStart={() => void startAppSumoLinking()}

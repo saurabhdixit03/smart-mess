@@ -18,6 +18,34 @@ import type {
 } from "../types/license.types";
 
 /**
+ * Reads the outcome of the AppSumo callback from the address bar.
+ *
+ * <p>The outcome is removed from the address bar, so that a reload of
+ * the settings page does not show the message again.
+ */
+function readOutcome(): string | null {
+  const parameters = new URLSearchParams(window.location.search);
+
+  const result = parameters.get("appsumo");
+
+  if (!result) {
+    return null;
+  }
+
+  parameters.delete("appsumo");
+
+  const query = parameters.toString();
+
+  window.history.replaceState(
+    {},
+    "",
+    window.location.pathname + (query ? `?${query}` : "")
+  );
+
+  return result;
+}
+
+/**
  * Drives the AppSumo licence of the current mess.
  *
  * The flow is a start, a staging and a confirmation. The start sends
@@ -38,6 +66,22 @@ export function useAppSumoLicense() {
   const [starting, setStarting] = useState(false);
 
   const [confirming, setConfirming] = useState(false);
+
+  /*
+   * The outcome of the AppSumo callback.
+   *
+   * <p>The backend sends the browser back to the settings page with
+   * the outcome in the query string, because the callback is reached
+   * by a browser redirect and the frontend has to be told what
+   * happened.
+   *
+   * <p>It is read once, when the screen is opened, and cleared from
+   * the address bar, so that a reload does not show the message
+   * again.
+   */
+  const [outcome] = useState<string | null>(() =>
+    readOutcome()
+  );
 
   const requestVersion = useRef(0);
 
@@ -151,6 +195,7 @@ export function useAppSumoLicense() {
     pending,
     loading,
     error,
+    outcome,
     starting,
     confirming,
     start,

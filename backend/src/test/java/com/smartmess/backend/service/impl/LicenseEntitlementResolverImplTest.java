@@ -3,6 +3,7 @@ package com.smartmess.backend.service.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 import java.util.Optional;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.smartmess.backend.config.AppSumoProperties;
 import com.smartmess.backend.config.LicenseTierProperties;
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.entity.MessLicense;
@@ -34,14 +36,66 @@ class LicenseEntitlementResolverImplTest {
 
     private LicenseTierProperties tierProperties;
 
+    private AppSumoProperties appSumoProperties;
+
     private LicenseEntitlementResolverImpl resolver;
 
     @BeforeEach
     void setUp() {
         tierProperties = new LicenseTierProperties();
+        appSumoProperties = new AppSumoProperties();
+        appSumoProperties.setEnabled(true);
+
         resolver = new LicenseEntitlementResolverImpl(
                 licenseRepository,
-                tierProperties
+                tierProperties,
+                appSumoProperties
+        );
+    }
+
+    /**
+     * A disabled integration must not change anything, whatever the
+     * tier configuration says.
+     *
+     * <p>Turning the feature off has to mean that no mess loses
+     * anything, even if a limit was configured before it was turned
+     * off.
+     */
+    @Test
+    void aDisabledIntegrationChangesNothing() {
+
+        appSumoProperties.setEnabled(false);
+
+        tierProperties.getTier1().setMaxCustomers(1);
+        tierProperties.getTier1().setMenuIntelligenceEnabled(false);
+
+        /*
+         * The licence is never read, because the resolver returns
+         * before it looks at it. The stub is therefore lenient.
+         */
+        lenient().when(licenseRepository.findByMess_MessId(MESS_ID))
+                .thenReturn(Optional.of(license(
+                        LicenseStatus.ACTIVE,
+                        "TIER_1"
+                )));
+
+        LicenseEntitlement entitlement =
+                resolver.entitlementOf(MESS_ID);
+
+        assertFalse(
+                entitlement.isCustomerLimitReached(1000L),
+                "A disabled integration must not limit the customers."
+        );
+
+        assertTrue(
+                entitlement.menuIntelligenceEnabled(),
+                "A disabled integration must not switch the AI off."
+        );
+
+        assertEquals(
+                LicenseTier.NONE,
+                resolver.tierOf(MESS_ID),
+                "A disabled integration must not report a tier."
         );
     }
 

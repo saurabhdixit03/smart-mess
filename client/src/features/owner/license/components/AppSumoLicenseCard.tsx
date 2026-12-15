@@ -17,6 +17,7 @@ type AppSumoLicenseCardProps = {
   pending: AppSumoPendingLicense[];
   loading: boolean;
   error: string | null;
+  outcome: string | null;
   starting: boolean;
   confirming: boolean;
   onStart: () => void;
@@ -40,6 +41,7 @@ export function AppSumoLicenseCard({
   pending,
   loading,
   error,
+  outcome,
   starting,
   confirming,
   onStart,
@@ -76,6 +78,15 @@ export function AppSumoLicenseCard({
           className="mt-4 text-sm text-red-500"
         >
           {error}
+        </p>
+      )}
+
+      {!loading && outcome && (
+        <p
+          role="status"
+          className="mt-4 text-sm text-[var(--color-text-secondary)]"
+        >
+          {describeOutcome(outcome)}
         </p>
       )}
 
@@ -159,6 +170,25 @@ export function AppSumoLicenseCard({
       )}
     </section>
   );
+}
+
+/**
+ * The message of the outcome of the AppSumo callback.
+ */
+function describeOutcome(outcome: string): string {
+  if (outcome === "staged") {
+    return "The licence was retrieved from AppSumo. Link it below to finish.";
+  }
+
+  if (outcome === "cancelled") {
+    return "The AppSumo authorisation was cancelled. Nothing was linked.";
+  }
+
+  if (outcome === "linked") {
+    return "The AppSumo licence is linked to this mess.";
+  }
+
+  return "The AppSumo linking request finished.";
 }
 
 /**

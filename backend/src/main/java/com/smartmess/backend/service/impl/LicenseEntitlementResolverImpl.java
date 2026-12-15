@@ -5,6 +5,7 @@ import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.smartmess.backend.config.AppSumoProperties;
 import com.smartmess.backend.config.LicenseTierProperties;
 import com.smartmess.backend.entity.MessLicense;
 import com.smartmess.backend.enums.LicenseStatus;
@@ -28,17 +29,31 @@ public class LicenseEntitlementResolverImpl
 
     private final LicenseTierProperties tierProperties;
 
+    private final AppSumoProperties appSumoProperties;
+
     public LicenseEntitlementResolverImpl(
             MessLicenseRepository licenseRepository,
-            LicenseTierProperties tierProperties) {
+            LicenseTierProperties tierProperties,
+            AppSumoProperties appSumoProperties) {
 
         this.licenseRepository = licenseRepository;
         this.tierProperties = tierProperties;
+        this.appSumoProperties = appSumoProperties;
     }
 
     @Override
     @Transactional(readOnly = true)
     public LicenseEntitlement entitlementOf(Long messId) {
+
+        if (!appSumoProperties.isEnabled()) {
+            /*
+             * The integration is off, so it must not change anything.
+             * Every mess keeps the limits it had before the licensing
+             * integration existed, whatever the tier configuration
+             * says.
+             */
+            return tierProperties.entitlementOf(LicenseTier.NONE);
+        }
 
         Optional<MessLicense> license = licenseRepository
                 .findByMess_MessId(messId);
@@ -59,6 +74,10 @@ public class LicenseEntitlementResolverImpl
     @Override
     @Transactional(readOnly = true)
     public LicenseTier tierOf(Long messId) {
+
+        if (!appSumoProperties.isEnabled()) {
+            return LicenseTier.NONE;
+        }
 
         Optional<MessLicense> license = licenseRepository
                 .findByMess_MessId(messId);
