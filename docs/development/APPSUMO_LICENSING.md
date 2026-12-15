@@ -578,6 +578,7 @@ using the application.
 | `APPSUMO_CLIENT_SECRET` | yes | The OAuth client secret from the Partner Portal. |
 | `APPSUMO_REDIRECT_URI` | yes | The registered OAuth Redirect URL. It has to match the Portal exactly. |
 | `FRONTEND_URL` | yes | The address of the Smart Mess frontend. The OAuth callback redirects the browser back to it. |
+| `CORS_ALLOWED_ORIGINS` | yes | The origins that may reach the API with a browser, comma separated. The credentialed CORS response is scoped to the AppSumo paths, but the origins themselves are shared by every path. |
 | `APPSUMO_ACTIVATION_ENTRY_URL` | no | The AppSumo page a customer activates a licence from. The **frontend** owns the redirect to it, so the backend does not read this value. It is kept for the deployments that already set it. |
 | `APPSUMO_SECURE_COOKIES` | in production | `true` in production, `false` for local development over plain HTTP. |
 

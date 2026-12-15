@@ -2,6 +2,7 @@ package com.smartmess.backend.config;
 
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.cors.CorsConfiguration;
@@ -35,18 +36,23 @@ public class CorsConfig {
 
     /*
      * The origins that may reach the API.
+     *
+     * <p>They are configuration, because the address of the frontend
+     * differs between the environments. The default is the address
+     * the production deployment uses, so an unchanged deployment
+     * keeps working.
      */
-    private static final List<String> ALLOWED_ORIGINS = List.of(
-            "http://localhost:5173",
-            "https://smart-mess-client.onrender.com"
-    );
+    @Value("${app.cors.allowed-origins:http://localhost:5173,https://smart-mess-client.onrender.com}")
+    private List<String> allowedOrigins;
 
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
 
+        List<String> origins = origins();
+
         CorsConfiguration appSumo = new CorsConfiguration();
 
-        appSumo.setAllowedOrigins(ALLOWED_ORIGINS);
+        appSumo.setAllowedOrigins(origins);
         appSumo.setAllowedMethods(
                 List.of("GET", "POST", "PUT", "OPTIONS")
         );
@@ -56,7 +62,7 @@ public class CorsConfig {
 
         CorsConfiguration general = new CorsConfiguration();
 
-        general.setAllowedOrigins(ALLOWED_ORIGINS);
+        general.setAllowedOrigins(origins);
         general.setAllowedMethods(List.of("*"));
         general.setAllowedHeaders(List.of("*"));
         general.setAllowCredentials(false);
@@ -73,5 +79,25 @@ public class CorsConfig {
         source.registerCorsConfiguration("/**", general);
 
         return source;
+    }
+
+    /**
+     * The configured origins, without the blanks and with the
+     * surrounding spaces removed.
+     *
+     * <p>A blank entry would be read as an empty origin, which no
+     * browser ever sends, so it is dropped rather than registered.
+     */
+    private List<String> origins() {
+
+        if (allowedOrigins == null) {
+            return List.of();
+        }
+
+        return allowedOrigins
+                .stream()
+                .filter(origin -> origin != null && !origin.isBlank())
+                .map(String::trim)
+                .toList();
     }
 }

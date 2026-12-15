@@ -64,6 +64,7 @@ Every variable below is read by the backend. The ones marked
 | `APPSUMO_CLIENT_SECRET` | yes | The OAuth client secret from the Partner Portal. |
 | `APPSUMO_REDIRECT_URI` | yes | The registered OAuth Redirect URL. It has to match the Portal **exactly**. |
 | `FRONTEND_URL` | yes | The address of the Smart Mess frontend. The OAuth callback redirects the browser back to it. |
+| `CORS_ALLOWED_ORIGINS` | yes | The origins that may reach the API with a browser, comma separated. The credentialed CORS response is scoped to the AppSumo paths, but the origins themselves are shared by every path. It has to name every frontend origin that talks to this API, or the browser refuses the credentialed link start request. |
 | `APPSUMO_SECURE_COOKIES` | in production | `true` in production. It is already set in `application-prod.properties`. |
 | `APPSUMO_ACTIVATION_ENTRY_URL` | no | The AppSumo activation page. The **frontend** owns the redirect to it, so the backend does not read this value. It is kept for the deployments that already set it. |
 
@@ -345,6 +346,24 @@ Rolling back is therefore only safe while no licence has been
 refunded. If a licence has been refunded and the owner should have
 access again, the status has to be changed in the database, and that
 is a decision for a person.
+
+### The origins of the browser
+
+`CORS_ALLOWED_ORIGINS` is the list of the origins that may reach the
+API with a browser. It has to name every frontend origin that talks
+to this API, or the browser refuses the credentialed link start
+request, and the linking fails with a message about the network
+rather than about the origin.
+
+The credentialed response is scoped to the AppSumo paths, so only the
+link start request and the pending list carry the credentialed
+headers. Every other path keeps the plain, credential free behaviour.
+
+The default of the production configuration is
+`https://smart-mess-client.onrender.com`. **The default is not a
+guarantee.** If the frontend of the deployment is served from another
+address, the variable has to name that address, or the linking will
+not work.
 
 ## What to check when something goes wrong
 
