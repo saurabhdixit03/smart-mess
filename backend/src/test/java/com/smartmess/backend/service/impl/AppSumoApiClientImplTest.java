@@ -46,6 +46,9 @@ class AppSumoApiClientImplTest {
     private static final String REDIRECT_URI =
             "https://api.smartmess.app/api/appsumo/oauth/callback";
 
+    private static final String ACCESS_TOKEN =
+            "an-access-token-that-must-never-be-logged";
+
     private HttpServerStub appSumo;
 
     private final AtomicInteger requestCount = new AtomicInteger();
@@ -538,6 +541,197 @@ class AppSumoApiClientImplTest {
         assertNull(
                 response.tier(),
                 "A missing tier must be reported as absent, not as zero."
+        );
+    }
+
+    /**
+     * The cause of a failed call must not carry the license key.
+     *
+     * <p>The license key travels in the path of the Licensing API
+     * request, and the underlying HTTP exception puts the requested
+     * URI into its message. The cause is retained so that the
+     * failure can be diagnosed, but it must not be able to leak the
+     * key into a log, because the global exception handler prints the
+     * whole cause chain.
+     */
+    @Test
+    void aFailedLicensingCallDoesNotCarryTheLicenseKeyInItsCause() {
+
+        responseStatus = 404;
+        responseBody = """
+                {
+                  "message": "not found"
+                }
+                """;
+
+        AppSumoApiException failure = assertThrows(
+                AppSumoApiException.class,
+                () -> client().fetchLicenseDetails(LICENSE_KEY),
+                "A failed licensing call must be reported as an AppSumo "
+                        + "API failure."
+        );
+
+        StringBuilder chain = new StringBuilder();
+
+        Throwable current = failure;
+
+        while (current != null) {
+
+            if (current.getMessage() != null) {
+                chain.append(current.getMessage()).append('\n');
+            }
+
+            Throwable cause = current.getCause();
+
+            if (cause == current) {
+                break;
+            }
+
+            current = cause;
+        }
+
+        assertFalse(
+                chain.toString().contains(LICENSE_KEY),
+                "The license key must not appear anywhere in the cause "
+                        + "chain of a failed call, because the global "
+                        + "exception handler logs it. The chain was: "
+                        + chain
+        );
+    }
+
+    /**
+     * The cause of an unreachable AppSumo must not carry the license
+     * key.
+     *
+     * <p>When the service cannot be reached, the underlying HTTP
+     * exception puts the requested URI into its message. The URI of
+     * the Licensing API call holds the license key in its path, so
+     * the cause would carry the key into the global exception
+     * handler, which logs the whole chain.
+     */
+    @Test
+    void anUnreachableAppSumoDoesNotCarryTheLicenseKeyInItsCause() {
+
+        int port = appSumo.port();
+
+        appSumo.stop();
+
+        AppSumoProperties properties = new AppSumoProperties();
+
+        properties.setEnabled(true);
+        properties.setClientId("client-id");
+        properties.setClientSecret("client-secret");
+        properties.setRedirectUri(REDIRECT_URI);
+        properties.setPrivateKey("private-key");
+        properties.setLicensingApiBaseUrl(
+                "http://127.0.0.1:" + port + "/v2/"
+        );
+
+        AppSumoApiClient client = new AppSumoApiClientImpl(
+                properties,
+                new ObjectMapper(),
+                RestClient.builder()
+                        .requestFactory(localFactory())
+        );
+
+        AppSumoApiException failure = assertThrows(
+                AppSumoApiException.class,
+                () -> client.fetchLicenseDetails(LICENSE_KEY),
+                "An unreachable AppSumo must be reported as an AppSumo "
+                        + "API failure."
+        );
+
+        StringBuilder chain = new StringBuilder();
+
+        Throwable current = failure;
+
+        while (current != null) {
+
+            if (current.getMessage() != null) {
+                chain.append(current.getMessage()).append('\n');
+            }
+
+            Throwable cause = current.getCause();
+
+            if (cause == current) {
+                break;
+            }
+
+            current = cause;
+        }
+
+        assertFalse(
+                chain.toString().contains(LICENSE_KEY),
+                "The license key must not appear anywhere in the cause "
+                        + "chain of an unreachable service, because the "
+                        + "global exception handler logs it. The chain "
+                        + "was: " + chain
+        );
+    }
+
+    /**
+     * The cause of an unreachable AppSumo must not carry the access
+     * token.
+     *
+     * <p>The token travels in the query of the OAuth license
+     * endpoint, and the underlying HTTP exception puts the requested
+     * URI into its message.
+     */
+    @Test
+    void anUnreachableAppSumoDoesNotCarryTheAccessTokenInItsCause() {
+
+        int port = appSumo.port();
+
+        appSumo.stop();
+
+        AppSumoProperties properties = new AppSumoProperties();
+
+        properties.setEnabled(true);
+        properties.setClientId("client-id");
+        properties.setClientSecret("client-secret");
+        properties.setRedirectUri(REDIRECT_URI);
+        properties.setLicenseUrl(
+                "http://127.0.0.1:" + port + "/openid/license_key/"
+        );
+
+        AppSumoApiClient client = new AppSumoApiClientImpl(
+                properties,
+                new ObjectMapper(),
+                RestClient.builder()
+                        .requestFactory(localFactory())
+        );
+
+        AppSumoApiException failure = assertThrows(
+                AppSumoApiException.class,
+                () -> client.fetchLicense(ACCESS_TOKEN),
+                "An unreachable AppSumo must be reported as an AppSumo "
+                        + "API failure."
+        );
+
+        StringBuilder chain = new StringBuilder();
+
+        Throwable current = failure;
+
+        while (current != null) {
+
+            if (current.getMessage() != null) {
+                chain.append(current.getMessage()).append('\n');
+            }
+
+            Throwable cause = current.getCause();
+
+            if (cause == current) {
+                break;
+            }
+
+            current = cause;
+        }
+
+        assertFalse(
+                chain.toString().contains(ACCESS_TOKEN),
+                "The access token must not appear anywhere in the cause "
+                        + "chain, because the global exception handler "
+                        + "logs it. The chain was: " + chain
         );
     }
 

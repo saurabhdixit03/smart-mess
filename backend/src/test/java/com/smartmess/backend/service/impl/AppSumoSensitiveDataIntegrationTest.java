@@ -53,6 +53,7 @@ import com.smartmess.backend.service.AppSumoOAuthStateService;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 
 import jakarta.persistence.EntityManager;
@@ -403,7 +404,86 @@ class AppSumoSensitiveDataIntegrationTest {
                     "An access token was logged: "
                             + event.getLoggerName() + " - " + message
             );
+
+            /*
+             * The message of a log event is not the whole event. A
+             * handler that logs an exception puts the stack trace
+             * into the throwable of the event, and the stack trace
+             * carries the message of every exception in the cause
+             * chain. The throwable is therefore checked as well,
+             * because that is where a key leaked from a URL.
+             */
+            String trace = traceOf(event);
+
+            assertFalse(
+                    trace.contains(licenseKey),
+                    "A license key was logged in the stack trace of a "
+                            + "logged exception at level "
+                            + event.getLevel() + " by "
+                            + event.getLoggerName()
+                            + " - " + trace
+            );
+
+            assertFalse(
+                    trace.contains(CLIENT_SECRET),
+                    "The client secret was logged in the stack trace "
+                            + "of a logged exception by "
+                            + event.getLoggerName()
+                            + " - " + trace
+            );
+
+            assertFalse(
+                    trace.contains(ACCESS_TOKEN),
+                    "An access token was logged in the stack trace of "
+                            + "a logged exception by "
+                            + event.getLoggerName()
+                            + " - " + trace
+            );
         }
+    }
+
+    /**
+     * The stack trace of a logged exception.
+     *
+     * <p>The proxy of the throwable is asked for its stack trace,
+     * which renders the message of the exception and the message of
+     * every exception in its cause chain. That is exactly what the
+     * log file contains.
+     */
+    private String traceOf(ILoggingEvent event) {
+
+        IThrowableProxy throwable = event.getThrowableProxy();
+
+        if (throwable == null) {
+            return "";
+        }
+
+        StringBuilder trace = new StringBuilder();
+
+        trace.append(throwable.getClassName())
+                .append(": ")
+                .append(throwable.getMessage())
+                .append('\n');
+
+        IThrowableProxy cause = throwable.getCause();
+
+        while (cause != null) {
+
+            trace.append(cause.getClassName())
+                    .append(": ")
+                    .append(cause.getMessage())
+                    .append('\n');
+
+            IThrowableProxy next = cause.getCause();
+
+            if (next == cause) {
+                break;
+            }
+
+            cause = next;
+        }
+
+        return trace.toString();
     }
 
     /**
