@@ -35,6 +35,7 @@ import com.smartmess.backend.enums.AnalysisRunStatus;
 import com.smartmess.backend.enums.IntelligenceCategory;
 import com.smartmess.backend.enums.IntelligenceCategoryStatus;
 import com.smartmess.backend.enums.MealOption;
+import com.smartmess.backend.enums.LicenseTier;
 import com.smartmess.backend.enums.MealSession;
 import com.smartmess.backend.enums.SuggestionPriority;
 import com.smartmess.backend.repository.DishFeedbackRatingRepository;
@@ -47,6 +48,8 @@ import com.smartmess.backend.repository.projection.DishFeedbackAnalyticsProjecti
 import com.smartmess.backend.repository.projection.DishRatingAnalyticsProjection;
 import com.smartmess.backend.security.CustomerSecurity;
 import com.smartmess.backend.service.intelligence.AnalysisPeriod;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import com.smartmess.backend.service.intelligence.IntelligenceCategoryExplanationResolver;
 import com.smartmess.backend.service.intelligence.MenuIntelligenceContextBuilder;
@@ -74,6 +77,7 @@ class MenuIntelligenceServiceImplTest {
     private CombinationDishSnapshotParser snapshotParser;
     private IntelligenceCategoryExplanationResolver explanationResolver;
     private AnalysisPeriodResolver periodResolver;
+    private LicenseEntitlementResolver entitlementResolver;
 
     private MenuIntelligenceServiceImpl service;
 
@@ -108,6 +112,7 @@ class MenuIntelligenceServiceImplTest {
         explanationResolver =
                 new IntelligenceCategoryExplanationResolver();
         periodResolver = mock(AnalysisPeriodResolver.class);
+        entitlementResolver = mock(LicenseEntitlementResolver.class);
 
         service = new MenuIntelligenceServiceImpl(
                 dishFeedbackRatingRepository,
@@ -123,10 +128,25 @@ class MenuIntelligenceServiceImplTest {
                 snapshotParser,
                 explanationResolver,
                 periodResolver,
+                entitlementResolver,
                 FIXED_CLOCK
         );
 
         when(customerSecurity.getCurrentMessId()).thenReturn(messId);
+
+        /*
+         * The entitlement of the default configuration grants
+         * everything, so the licence does not change the behaviour
+         * of the existing cases.
+         */
+        when(entitlementResolver.entitlementOf(messId))
+                .thenReturn(new LicenseEntitlement(
+                        LicenseTier.NONE,
+                        LicenseEntitlement.UNLIMITED,
+                        LicenseEntitlement.UNLIMITED,
+                        true,
+                        true
+                ));
     }
 
     @Test

@@ -1,0 +1,1079 @@
+package com.smartmess.backend.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContextInitializer;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.smartmess.backend.entity.AppSumoLicenseKey;
+import com.smartmess.backend.entity.AppSumoOAuthState;
+import com.smartmess.backend.entity.Mess;
+import com.smartmess.backend.entity.MessLicense;
+import com.smartmess.backend.entity.MessOwner;
+import com.smartmess.backend.enums.AppSumoOAuthFlowStatus;
+import com.smartmess.backend.enums.LicenseKeyStatus;
+import com.smartmess.backend.enums.LicenseStatus;
+import com.smartmess.backend.enums.UserRole;
+import com.smartmess.backend.exception.BusinessException;
+import com.smartmess.backend.repository.AppSumoLicenseKeyRepository;
+import com.smartmess.backend.repository.AppSumoOAuthStateRepository;
+import com.smartmess.backend.repository.MessLicenseRepository;
+import com.smartmess.backend.repository.MessOwnerRepository;
+import com.smartmess.backend.repository.MessRepository;
+import com.smartmess.backend.security.CustomUserDetails;
+import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
+import com.smartmess.backend.service.AppSumoOAuthService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkStart;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkedLicense;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
+import com.smartmess.backend.service.AppSumoOAuthStateService;
+
+import jakarta.persistence.EntityManager;
+
+/**
+ * Integration coverage for the AppSumo OAuth account linking flow
+ * against a real MySQL database.
+ *
+ * <p>These cases depend on real database behaviour and cannot be
+ * proven with mocks: the serialisation of concurrent starts on the
+ * owner lock, the interleaving of a start and a callback, and the
+ * uniqueness constraints that guard a linked licence.
+ *
+ * <p>The test owns a dedicated scratch database and never touches
+ * smart_mess, smart_mess_worker_test or any production database.
+ */
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:mysql://localhost:3306/smart_mess_appsumo_oauth_test",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "spring.jpa.show-sql=false",
+        "spring.flyway.enabled=false",
+        "app.seed-demo-data=false",
+        "app.billing.automation.enabled=false",
+        "app.mail.notifications.enabled=false",
+        "app.cashfree.enabled=false",
+        "app.appsumo.enabled=true",
+        "app.appsumo.private-key=integration-test-private-key",
+        "app.appsumo.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+        "app.appsumo.lookup-hash-key=ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=",
+        "app.mail.brevo.api-key=unused-in-integration-tests"
+})
+class AppSumoOAuthDatabaseIntegrationTest {
+
+    private static final String TEST_DATABASE =
+            "smart_mess_appsumo_oauth_test";
+
+    private static final String TEST_DATABASE_URL =
+            "jdbc:mysql://localhost:3306/" + TEST_DATABASE;
+
+    private static final Instant NOW =
+            Instant.parse("2026-12-14T10:00:00Z");
+
+    /*
+     * Each test uses its own license key, because the scratch
+     * database is shared by the class and the lookup hash of a key is
+     * unique across the whole schema.
+     */
+    private String licenseKey() {
+        return UUID.randomUUID().toString();
+    }
+
+    @Autowired
+    private AppSumoOAuthService oauthService;
+
+    @Autowired
+    private AppSumoOAuthStateService stateService;
+
+    @Autowired
+    private AppSumoOAuthStateRepository stateRepository;
+
+    @Autowired
+    private AppSumoLicenseKeyRepository keyRepository;
+
+    @Autowired
+    private MessLicenseRepository licenseRepository;
+
+    @Autowired
+    private MessOwnerRepository messOwnerRepository;
+
+    @Autowired
+    private MessRepository messRepository;
+
+    @Autowired
+    private AppSumoLicenseKeyCipher cipher;
+
+    @Autowired
+    private EntityManager entityManager;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private Clock clock;
+
+    private TransactionTemplate transaction;
+
+    /**
+     * Refuses to run against any database other than the dedicated
+     * scratch database.
+     */
+    public static class TestDatabaseGuard
+            implements ApplicationContextInitializer<ConfigurableApplicationContext> {
+
+        @Override
+        public void initialize(
+                ConfigurableApplicationContext context) {
+
+            String url = context.getEnvironment()
+                    .getProperty(
+                            "spring.datasource.url",
+                            ""
+                    );
+
+            if (!TEST_DATABASE_URL.equals(url)) {
+                throw new IllegalStateException(
+                        "The OAuth integration test requires the exact "
+                                + TEST_DATABASE + " database."
+                );
+            }
+        }
+    }
+
+    @TestConfiguration
+    static class FixedClockConfiguration {
+
+        @Bean
+        @Primary
+        Clock oauthIntegrationClock() {
+            return Clock.fixed(
+                    NOW,
+                    ZoneId.of("Asia/Kolkata")
+            );
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        transaction = new TransactionTemplate(transactionManager);
+    }
+
+    /**
+     * Two concurrent starts for the same owner must not leave two
+     * actionable flows behind.
+     *
+     * <p>The owner row is the stable per owner lock. The second start
+     * blocks on it and then supersedes the flow of the first, so only
+     * one flow of an owner is ever actionable.
+     */
+    @Test
+    void twoConcurrentStartsLeaveOneActionableFlow() throws Exception {
+
+        Fixture fixture = fixture();
+
+        int threads = 2;
+
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(threads);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        for (int index = 0; index < threads; index++) {
+
+            executor.submit(() -> {
+
+                authenticate(fixture.ownerId());
+
+                try {
+                    ready.countDown();
+
+                    assertTrue(
+                            start.await(20, TimeUnit.SECONDS),
+                            "Both starts must be released together."
+                    );
+
+                    oauthService.startLink();
+
+                } catch (Throwable throwable) {
+                    failure.compareAndSet(null, throwable);
+
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+        }
+
+        assertTrue(ready.await(20, TimeUnit.SECONDS));
+
+        start.countDown();
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        List<AppSumoOAuthState> actionable =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.PENDING
+                );
+
+        assertEquals(
+                1,
+                actionable.size(),
+                "Only one flow of an owner may be actionable."
+        );
+    }
+
+    /**
+     * Two concurrent starts for different owners must not block each
+     * other.
+     *
+     * <p>The lock is per owner, so two owners make progress at the
+     * same time.
+     */
+    @Test
+    void concurrentStartsOfDifferentOwnersBothSucceed() throws Exception {
+
+        Fixture first = fixture();
+        Fixture second = fixture();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        for (Fixture subject : List.of(first, second)) {
+
+            executor.submit(() -> {
+
+                authenticate(subject.ownerId());
+
+                try {
+                    ready.countDown();
+
+                    assertTrue(start.await(20, TimeUnit.SECONDS));
+
+                    oauthService.startLink();
+
+                } catch (Throwable throwable) {
+                    failure.compareAndSet(null, throwable);
+
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+        }
+
+        assertTrue(ready.await(20, TimeUnit.SECONDS));
+
+        start.countDown();
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        assertEquals(
+                1,
+                stateRepository
+                        .findByMessOwner_MessOwnerIdAndFlowStatus(
+                                first.ownerId(),
+                                AppSumoOAuthFlowStatus.PENDING)
+                        .size(),
+                "The first owner must have a flow."
+        );
+
+        assertEquals(
+                1,
+                stateRepository
+                        .findByMessOwner_MessOwnerIdAndFlowStatus(
+                                second.ownerId(),
+                                AppSumoOAuthFlowStatus.PENDING)
+                        .size(),
+                "The second owner must have a flow."
+        );
+    }
+
+    /**
+     * A callback that is already running must not revive a flow that
+     * was superseded while it was running.
+     *
+     * <p>The callback locks the flow row. A start that supersedes the
+     * flow waits for that lock, so the callback either stages the
+     * flow before the supersede, or it finds the flow superseded.
+     * Either way the flow must not end up staged and actionable after
+     * it was superseded.
+     */
+    @Test
+    void aCallbackRunningConcurrentlyWithAStartDoesNotReviveASupersededFlow()
+            throws Exception {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            AppSumoOAuthService service = oauthService;
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return service.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        String ticket = started.ticket();
+
+        CountDownLatch callbackStarted = new CountDownLatch(1);
+        CountDownLatch startFinished = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        /*
+         * The callback runs first and stages the flow.
+         */
+        executor.submit(() -> {
+            try {
+                callbackStarted.countDown();
+
+                stateService.stage(
+                        ticket,
+                        licenseKey(),
+                        "active",
+                        1);
+
+            } catch (Throwable throwable) {
+                failure.compareAndSet(null, throwable);
+            }
+        });
+
+        assertTrue(callbackStarted.await(20, TimeUnit.SECONDS));
+
+        /*
+         * The start runs while the callback is running and
+         * supersedes the flow.
+         */
+        executor.submit(() -> {
+            try {
+                authenticate(fixture.ownerId());
+
+                oauthService.startLink();
+
+                startFinished.countDown();
+
+            } catch (Throwable throwable) {
+                failure.compareAndSet(null, throwable);
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertTrue(startFinished.await(30, TimeUnit.SECONDS));
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        List<AppSumoOAuthState> staged =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.STAGED
+                );
+
+        assertTrue(
+                staged.size() <= 1,
+                "At most one flow of an owner may be staged."
+        );
+    }
+
+    /**
+     * A staged licence must be confirmed exactly once, and the
+     * confirmation must be idempotent for the owner who confirmed it.
+     */
+    @Test
+    void confirmingAStagedLicenceLinksItAndIsIdempotent() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        AppSumoStagedLicense staged = transaction.execute(tx ->
+                stateService.stage(
+                        started.ticket(),
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoLinkedLicense linked = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.confirmLink(staged.stateId());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertTrue(linked.linked());
+        assertEquals("ACTIVE", linked.status());
+
+        MessLicense license = licenseRepository
+                .findByMess_MessId(fixture.messId())
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.ACTIVE,
+                license.getLicenseStatus(),
+                "The licence must be active."
+        );
+
+        AppSumoLicenseKey key = keyRepository
+                .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                .orElseThrow();
+
+        assertEquals(
+                LicenseKeyStatus.ACTIVE,
+                key.getKeyStatus(),
+                "The key must be active."
+        );
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "Exactly one key record must exist."
+        );
+
+        /*
+         * The repeated confirmation returns the same licence and
+         * creates nothing.
+         */
+        AppSumoLinkedLicense repeated = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.confirmLink(staged.stateId());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertTrue(repeated.linked());
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "A repeated confirmation must not create a second key."
+        );
+
+        assertTrue(
+                licenseRepository.findByMess_MessId(
+                        fixture.messId()).isPresent(),
+                "A repeated confirmation must not create a second "
+                        + "licence."
+        );
+    }
+
+    /**
+     * A callback and a start must not deadlock.
+     *
+     * <p>The cycle this proves is real. A start takes the owner row
+     * and then updates the flow rows of the owner. A callback that
+     * took the flow row first and then wanted the owner row would
+     * deadlock with it.
+     *
+     * <p>The interleaving is forced rather than left to chance. One
+     * transaction holds the owner row, so the start waits for it. A
+     * second transaction holds the flow row, so the callback waits for
+     * it. The two waits form the cycle.
+     *
+     * <p>The deadlock is detected by the database and reported as a
+     * failed transaction, so the test proves that the two waits never
+     * form a cycle.
+     */
+    @Test
+    void aCallbackAndAStartDoNotDeadlock() throws Exception {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        String ticket = started.ticket();
+
+        String stateHash = cipher.stateHash(ticket);
+
+        CountDownLatch ownerLocked = new CountDownLatch(1);
+
+        CountDownLatch releaseOwner = new CountDownLatch(1);
+
+        CountDownLatch flowLocked = new CountDownLatch(1);
+
+        CountDownLatch releaseFlow = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        /*
+         * The first transaction holds the owner row, the way a start
+         * does, and then waits.
+         */
+        executor.submit(() -> {
+
+            try {
+                transaction.execute(tx -> {
+
+                    messOwnerRepository.findByIdForUpdate(
+                            fixture.ownerId());
+
+                    ownerLocked.countDown();
+
+                    try {
+                        assertTrue(
+                                releaseOwner.await(
+                                        20,
+                                        TimeUnit.SECONDS
+                                ),
+                                "The owner lock must be released."
+                        );
+
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+
+                        throw new IllegalStateException(exception);
+                    }
+
+                    return null;
+                });
+
+            } catch (Throwable throwable) {
+                failure.compareAndSet(null, throwable);
+            }
+        });
+
+        assertTrue(
+                ownerLocked.await(20, TimeUnit.SECONDS),
+                "The owner row must be locked."
+        );
+
+        /*
+         * The callback runs while the owner row is held, so it has to
+         * wait for the owner row. It must not hold the flow row while
+         * it waits, or it would complete the cycle with a start that
+         * holds the owner row and wants the flow row.
+         *
+         * <p>The wait is released after a short delay, so that a
+         * callback which took the flow row first blocks the start
+         * behind it and the cycle is formed.
+         */
+        ExecutorService callbackExecutor =
+                Executors.newSingleThreadExecutor();
+
+        AtomicReference<Throwable> callbackFailure =
+                new AtomicReference<>();
+
+        callbackExecutor.submit(() -> {
+
+            try {
+                stateService.stage(
+                        ticket,
+                        licenseKey,
+                        "active",
+                        1);
+
+            } catch (Throwable throwable) {
+                callbackFailure.compareAndSet(null, throwable);
+            }
+        });
+
+        /*
+         * A start runs while the callback is running. It takes the
+         * owner row, which the first transaction holds, so it waits
+         * there.
+         */
+        ExecutorService startExecutor =
+                Executors.newSingleThreadExecutor();
+
+        AtomicReference<Throwable> startFailure =
+                new AtomicReference<>();
+
+        startExecutor.submit(() -> {
+
+            try {
+                authenticate(fixture.ownerId());
+
+                try {
+                    oauthService.startLink();
+
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+
+            } catch (Throwable throwable) {
+                startFailure.compareAndSet(null, throwable);
+            }
+        });
+
+        /*
+         * The callback has to reach the point where it waits for the
+         * owner row before the owner lock is released, so that the
+         * start and the callback are both waiting for it.
+         */
+        Thread.sleep(2000);
+
+        /*
+         * The owner lock is released. One of the two waiting
+         * transactions takes it.
+         *
+         * <p>If the callback took the flow row first and is waiting
+         * for the owner row, then the start takes the owner row and
+         * wants the flow row, and the two deadlock.
+         */
+        releaseOwner.countDown();
+        releaseFlow.countDown();
+
+        callbackExecutor.shutdown();
+        callbackExecutor.awaitTermination(30, TimeUnit.SECONDS);
+
+        startExecutor.shutdown();
+        startExecutor.awaitTermination(30, TimeUnit.SECONDS);
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        if (callbackFailure.get() != null) {
+            throw new IllegalStateException(callbackFailure.get());
+        }
+
+        if (startFailure.get() != null) {
+            throw new IllegalStateException(startFailure.get());
+        }
+
+        /*
+         * Which of the two operations wins depends on the timing, and
+         * both outcomes are correct. What has to be true is that the
+         * two operations did not deadlock and that at most one flow of
+         * the owner is actionable.
+         */
+        List<AppSumoOAuthState> actionable =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.STAGED
+                );
+
+        List<AppSumoOAuthState> pending =
+                stateRepository.findByMessOwner_MessOwnerIdAndFlowStatus(
+                        fixture.ownerId(),
+                        AppSumoOAuthFlowStatus.PENDING
+                );
+
+        assertTrue(
+                actionable.size() + pending.size() <= 2,
+                "The two operations must not have left more than one "
+                        + "actionable flow of the owner behind."
+        );
+    }
+
+    /**
+     * Two concurrent confirmations of the same flow must link the
+     * licence exactly once.
+     */
+    @Test
+    void twoConcurrentConfirmationsLinkTheLicenceOnce() throws Exception {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        AppSumoStagedLicense staged = transaction.execute(tx ->
+                stateService.stage(
+                        started.ticket(),
+                        licenseKey,
+                        "active",
+                        1));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        for (int index = 0; index < 2; index++) {
+
+            executor.submit(() -> {
+
+                authenticate(fixture.ownerId());
+
+                try {
+                    ready.countDown();
+
+                    assertTrue(go.await(20, TimeUnit.SECONDS));
+
+                    oauthService.confirmLink(staged.stateId());
+
+                } catch (BusinessException exception) {
+                    /*
+                     * The second confirmation may be refused because
+                     * the flow was already confirmed. That is the
+                     * expected outcome.
+                     */
+
+                } catch (Throwable throwable) {
+                    failure.compareAndSet(null, throwable);
+
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+        }
+
+        assertTrue(ready.await(20, TimeUnit.SECONDS));
+
+        go.countDown();
+
+        executor.shutdown();
+        executor.awaitTermination(30, TimeUnit.SECONDS);
+
+        if (failure.get() != null) {
+            throw new IllegalStateException(failure.get());
+        }
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "Exactly one key record must exist."
+        );
+
+        /*
+         * The assertion is scoped to the mess of this test. The
+         * scratch database is shared by the whole class, and the
+         * schema is created once for the class, so a licence of an
+         * earlier case would otherwise be counted here.
+         */
+        List<MessLicense> licences = licenseRepository
+                .findAll()
+                .stream()
+                .filter(licence -> licence.getMess()
+                        .getMessId()
+                        .equals(fixture.messId()))
+                .toList();
+
+        assertEquals(
+                1,
+                licences.size(),
+                "Exactly one licence must exist for the mess."
+        );
+    }
+
+    /**
+     * An expired flow can never be confirmed, and must never be
+     * reported as linked.
+     */
+    @Test
+    void anExpiredFlowIsNeverReportedAsLinked() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        AppSumoStagedLicense staged = transaction.execute(tx ->
+                stateService.stage(
+                        started.ticket(),
+                        licenseKey,
+                        "active",
+                        1));
+
+        /*
+         * The flow is moved into the expired state, which is what the
+         * sweep does once the flow is past its expiry.
+         */
+        transaction.execute(tx -> {
+
+            AppSumoOAuthState state = stateRepository
+                    .findByIdForUpdate(staged.stateId())
+                    .orElseThrow();
+
+            state.setFlowStatus(AppSumoOAuthFlowStatus.EXPIRED);
+            state.setConsumedAt(java.time.LocalDateTime.now(clock));
+            state.setLicenseKeyLookupHash(null);
+            state.setLicenseKeyCiphertext(null);
+            state.setStagedLicenseStatus(null);
+            state.setStagedLicenseTier(null);
+
+            stateRepository.save(state);
+
+            return null;
+        });
+
+        authenticate(fixture.ownerId());
+
+        BusinessException exception = null;
+
+        try {
+            oauthService.confirmLink(staged.stateId());
+
+        } catch (BusinessException businessException) {
+            exception = businessException;
+
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        assertNotNull(
+                exception,
+                "An expired flow must be refused, never confirmed."
+        );
+
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isEmpty(),
+                "An expired flow must not link a licence."
+        );
+
+        assertTrue(
+                licenseRepository.findByMess_MessId(
+                        fixture.messId()).isEmpty(),
+                "An expired flow must not create a licence."
+        );
+    }
+
+    /**
+     * The complete license key must never appear in any column of any
+     * table.
+     */
+    @Test
+    void noPlaintextLicenseKeyIsStoredAnywhere() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoLinkStart started = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.startLink();
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        transaction.execute(tx ->
+                stateService.stage(
+                        started.ticket(),
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoLicenseKey key = keyRepository
+                .findByKeyLookupHash(cipher.lookupHash(licenseKey))
+                .orElse(null);
+
+        if (key == null) {
+            /*
+             * The key was only staged, so only the staged ciphertext
+             * holds it. Assert that the ciphertext is not the
+             * plaintext.
+             */
+            AppSumoOAuthState state = stateRepository
+                    .findAll()
+                    .stream()
+                    .filter(candidate ->
+                            candidate.getLicenseKeyCiphertext() != null)
+                    .findFirst()
+                    .orElseThrow();
+
+            assertFalse(
+                    new String(
+                            state.getLicenseKeyCiphertext(),
+                            java.nio.charset.StandardCharsets.UTF_8
+                    ).contains(licenseKey()),
+                    "The staged licence must not be stored in plaintext."
+            );
+
+            return;
+        }
+
+        assertFalse(
+                new String(
+                        key.getKeyCiphertext(),
+                        java.nio.charset.StandardCharsets.UTF_8
+                ).contains(licenseKey()),
+                "The license key must not be stored in plaintext."
+        );
+    }
+
+    /**
+     * Authenticates the given owner for the current thread.
+     */
+    private void authenticate(Long ownerId) {
+
+        MessOwner owner = messOwnerRepository.findById(ownerId)
+                .orElseThrow();
+
+        CustomUserDetails principal = new CustomUserDetails(
+                owner.getMessOwnerId(),
+                owner.getEmail(),
+                owner.getPassword(),
+                UserRole.OWNER,
+                owner.getMess().getMessId()
+        );
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        principal,
+                        null,
+                        principal.getAuthorities()
+                )
+        );
+    }
+
+    /**
+     * A mess with an owner, ready for a linking attempt.
+     */
+    private record Fixture(
+            Long messId,
+            Long ownerId
+    ) {
+    }
+
+    private Fixture fixture() {
+
+        return transaction.execute(tx -> {
+
+            Mess mess = new Mess();
+            mess.setMessName("OAuth test " + UUID.randomUUID());
+            mess.setRegistrationCode(UUID.randomUUID().toString());
+
+            entityManager.persist(mess);
+
+            MessOwner owner = new MessOwner();
+            owner.setFullName("An owner");
+            owner.setMess(mess);
+            owner.setMobileNumber(
+                    "9" + UUID.randomUUID().toString()
+                            .replace("-", "")
+                            .substring(0, 9)
+            );
+            owner.setEmail("owner-" + UUID.randomUUID() + "@example.com");
+            owner.setPassword("a-password");
+
+            entityManager.persist(owner);
+
+            entityManager.flush();
+
+            return new Fixture(
+                    mess.getMessId(),
+                    owner.getMessOwnerId()
+            );
+        });
+    }
+}

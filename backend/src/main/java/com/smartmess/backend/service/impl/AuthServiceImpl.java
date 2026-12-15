@@ -30,6 +30,8 @@ import com.smartmess.backend.repository.MessOwnerRepository;
 import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.security.JwtService;
 import com.smartmess.backend.service.AuthService;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.MessConfigurationInitializer;
 
 @Service
@@ -44,6 +46,7 @@ public class AuthServiceImpl implements AuthService {
     private final Clock clock;
     private final MessRepository messRepository;
     private final MessConfigurationInitializer messConfigurationInitializer;
+    private final LicenseEntitlementResolver entitlementResolver;
 
     public AuthServiceImpl(
             MessOwnerRepository messOwnerRepository,
@@ -54,7 +57,8 @@ public class AuthServiceImpl implements AuthService {
             CustomerMapper customerMapper,
             Clock clock,
             MessRepository messRepository,
-            MessConfigurationInitializer messConfigurationInitializer) {
+            MessConfigurationInitializer messConfigurationInitializer,
+            LicenseEntitlementResolver entitlementResolver) {
 
         this.messOwnerRepository = messOwnerRepository;
         this.messOwnerMapper = messOwnerMapper;
@@ -65,6 +69,7 @@ public class AuthServiceImpl implements AuthService {
         this.clock = clock;
         this.messRepository = messRepository;
         this.messConfigurationInitializer = messConfigurationInitializer;
+        this.entitlementResolver = entitlementResolver;
     }
 
     private OwnerLoginResponse buildLoginResponse(
@@ -191,6 +196,30 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new BusinessException(
                         "Invalid mess registration link."
                 ));
+
+        /*
+         * The customer limit of the licence tier of the mess is
+         * checked before the customer is created, so that a mess that
+         * reached its limit cannot register another customer.
+         *
+         * <p>The limit is a property of the licence, and it is checked
+         * in the same transaction as the registration, so that two
+         * concurrent registrations cannot both pass the check and
+         * both create a customer.
+         */
+        LicenseEntitlement entitlement = entitlementResolver
+                .entitlementOf(mess.getMessId());
+
+        if (entitlement.isCustomerLimitReached(
+                customerRepository.countByMess_MessId(
+                        mess.getMessId()))) {
+
+            throw new BusinessException(
+                    "This mess has reached the customer limit of its "
+                            + "licence tier. Please upgrade the licence "
+                            + "or contact support."
+            );
+        }
 
         if (customerRepository.existsByMobileNumber(
                 request.mobileNumber())) {

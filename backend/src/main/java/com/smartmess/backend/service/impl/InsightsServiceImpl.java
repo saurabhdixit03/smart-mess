@@ -14,10 +14,13 @@ import com.smartmess.backend.dto.response.FinancialInsightsResponse;
 import com.smartmess.backend.dto.response.MealInsightsResponse;
 import com.smartmess.backend.dto.response.MonthlyInsightsResponse;
 import com.smartmess.backend.exception.BusinessException;
+import com.smartmess.backend.exception.LicenseEntitlementException;
 import com.smartmess.backend.repository.BillRepository;
 import com.smartmess.backend.repository.MealRecordRepository;
 import com.smartmess.backend.security.CustomerSecurity;
 import com.smartmess.backend.service.InsightsService;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 
 import lombok.RequiredArgsConstructor;
 
@@ -28,6 +31,7 @@ public class InsightsServiceImpl implements InsightsService {
     private final BillRepository billRepository;
     private final MealRecordRepository mealRecordRepository;
     private final CustomerSecurity customerSecurity;
+    private final LicenseEntitlementResolver entitlementResolver;
 
     @Override
     public MonthlyInsightsResponse getMonthlyInsights(
@@ -38,6 +42,22 @@ public class InsightsServiceImpl implements InsightsService {
         validateYear(year);
 
         Long messId = customerSecurity.getCurrentMessId();
+
+        /*
+         * The licence tier may not allow the advanced insights. The
+         * check is in the service rather than in the controller, so
+         * that every caller obeys the same rule.
+         */
+        LicenseEntitlement entitlement = entitlementResolver
+                .entitlementOf(messId);
+
+        if (!entitlement.advancedInsightsEnabled()) {
+            throw new LicenseEntitlementException(
+                    "The insights are not available for the licence "
+                            + "tier of this mess. Please upgrade the "
+                            + "licence to use them."
+            );
+        }
 
         List<Object[]> financialRows =
                 billRepository.getMonthlyFinancialInsightsByMess(

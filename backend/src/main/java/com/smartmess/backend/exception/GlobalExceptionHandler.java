@@ -53,6 +53,23 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(AppSumoAuthenticationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAppSumoAuthenticationException(
+            AppSumoAuthenticationException exception,
+            HttpServletRequest request) {
+
+        /*
+         * The signature or the timestamp was invalid. The request was
+         * not authenticated, which is distinct from a payload that
+         * could not be parsed after a valid signature was verified.
+         */
+        return failure(
+                HttpStatus.UNAUTHORIZED,
+                exception.getMessage(),
+                request
+        );
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationException(
             MethodArgumentNotValidException exception,
@@ -159,6 +176,26 @@ public class GlobalExceptionHandler {
         return failure(
                 HttpStatus.FORBIDDEN,
                 "You do not have permission to access this resource.",
+                request
+        );
+    }
+
+    /**
+     * A feature that the licence of the mess does not allow.
+     *
+     * <p>The message is returned, because it names the feature and
+     * tells the owner what to do. The generic refusal of an access
+     * denied exception stays generic.
+     */
+    @ExceptionHandler(LicenseEntitlementException.class)
+    public ResponseEntity<ApiResponse<Void>>
+            handleLicenseEntitlementException(
+                    LicenseEntitlementException exception,
+                    HttpServletRequest request) {
+
+        return failure(
+                HttpStatus.FORBIDDEN,
+                exception.getMessage(),
                 request
         );
     }

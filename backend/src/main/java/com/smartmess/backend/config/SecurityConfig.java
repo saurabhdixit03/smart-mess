@@ -69,6 +69,28 @@ public class SecurityConfig {
                         )
                         .permitAll()
 
+                        // Signed AppSumo webhook
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/webhooks/appsumo"
+                        )
+                        .permitAll()
+
+                        // AppSumo OAuth callback
+                        //
+                        // The callback is reached by a browser
+                        // redirect from AppSumo, which carries no
+                        // customer token. It correlates the callback
+                        // with the owner through the HttpOnly ticket
+                        // cookie and may only stage the licence. The
+                        // licence is linked by the confirmation
+                        // endpoint, which requires the token.
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/appsumo/oauth/callback"
+                        )
+                        .permitAll()
+
                         // Public mess information for registration
                         .requestMatchers(
                                 HttpMethod.GET,

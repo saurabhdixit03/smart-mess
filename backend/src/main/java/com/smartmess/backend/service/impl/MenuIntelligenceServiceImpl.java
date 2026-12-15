@@ -38,6 +38,8 @@ import com.smartmess.backend.repository.MenuIntelligenceAnalysisRunRepository;
 import com.smartmess.backend.repository.MenuIntelligenceCombinationSuggestionRepository;
 import com.smartmess.backend.repository.MenuIntelligenceSuggestionRepository;
 import com.smartmess.backend.security.CustomerSecurity;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.MenuIntelligenceService;
 import com.smartmess.backend.service.intelligence.AnalysisPeriod;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
@@ -94,6 +96,7 @@ public class MenuIntelligenceServiceImpl
     private final IntelligenceCategoryExplanationResolver
             explanationResolver;
     private final AnalysisPeriodResolver periodResolver;
+    private final LicenseEntitlementResolver entitlementResolver;
     private final Clock clock;
 
     public MenuIntelligenceServiceImpl(
@@ -111,6 +114,7 @@ public class MenuIntelligenceServiceImpl
             CombinationDishSnapshotParser snapshotParser,
             IntelligenceCategoryExplanationResolver explanationResolver,
             AnalysisPeriodResolver periodResolver,
+            LicenseEntitlementResolver entitlementResolver,
             Clock clock) {
 
         this.dishFeedbackRatingRepository = dishFeedbackRatingRepository;
@@ -127,6 +131,7 @@ public class MenuIntelligenceServiceImpl
         this.snapshotParser = snapshotParser;
         this.explanationResolver = explanationResolver;
         this.periodResolver = periodResolver;
+        this.entitlementResolver = entitlementResolver;
         this.clock = clock;
     }
 
@@ -667,6 +672,18 @@ public class MenuIntelligenceServiceImpl
         if (resolvedMonths > MAX_HISTORY_MONTHS) {
             resolvedMonths = MAX_HISTORY_MONTHS;
         }
+
+        /*
+         * The licence tier may allow a shorter window than the
+         * application allows. The tier is the narrower of the two, so
+         * a tier can only shorten the window, never extend it.
+         */
+        LicenseEntitlement entitlement = entitlementResolver
+                .entitlementOf(customerSecurity.getCurrentMessId());
+
+        resolvedMonths = entitlement.clampHistoryMonths(
+                resolvedMonths
+        );
 
         LocalDate today = LocalDate.now(clock);
 

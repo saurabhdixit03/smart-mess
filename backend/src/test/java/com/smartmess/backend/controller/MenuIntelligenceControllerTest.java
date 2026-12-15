@@ -3,6 +3,7 @@ package com.smartmess.backend.controller;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -27,6 +28,7 @@ import com.smartmess.backend.dto.response.ai.MenuIntelligenceAnalysisResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceOverviewResponse;
 import com.smartmess.backend.dto.response.ai.MenuIntelligenceSuggestionResponse;
 import com.smartmess.backend.enums.SuggestionPriority;
+import com.smartmess.backend.exception.LicenseEntitlementException;
 import com.smartmess.backend.security.JwtAuthenticationFilter;
 import com.smartmess.backend.security.SecurityExceptionHandler;
 import com.smartmess.backend.service.MenuIntelligenceService;
@@ -200,5 +202,33 @@ class MenuIntelligenceControllerTest {
 
         mockMvc.perform(get("/api/menu-intelligence/dishes"))
                 .andExpect(status().isForbidden());
+    }
+
+    /**
+     * A licence tier that does not allow the AI is refused with a 403
+     * and with a message that names the feature and tells the owner
+     * what to do.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void theAnalysisIsRefusedForATierThatDoesNotAllowIt()
+            throws Exception {
+
+        when(menuIntelligenceTriggerService.triggerAnalysis(null))
+                .thenThrow(new LicenseEntitlementException(
+                        "The menu intelligence is not available for the "
+                                + "licence tier of this mess. Please "
+                                + "upgrade the licence to use it."
+                ));
+
+        mockMvc.perform(
+                        post("/api/menu-intelligence/analyze"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value(
+                        "The menu intelligence is not available for the "
+                                + "licence tier of this mess. Please "
+                                + "upgrade the licence to use it."
+                ));
     }
 }

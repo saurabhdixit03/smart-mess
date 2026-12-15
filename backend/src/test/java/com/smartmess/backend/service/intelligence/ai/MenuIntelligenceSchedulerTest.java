@@ -15,8 +15,11 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.smartmess.backend.entity.Mess;
+import com.smartmess.backend.enums.LicenseTier;
 import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.scheduler.MenuIntelligenceScheduler;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.intelligence.AnalysisPeriod;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 
@@ -32,6 +35,9 @@ class MenuIntelligenceSchedulerTest {
     @Mock
     private MenuIntelligenceRunService runService;
 
+    @Mock
+    private LicenseEntitlementResolver entitlementResolver;
+
     private MenuIntelligenceScheduler scheduler;
 
     @BeforeEach
@@ -39,8 +45,19 @@ class MenuIntelligenceSchedulerTest {
         scheduler = new MenuIntelligenceScheduler(
                 messRepository,
                 periodResolver,
-                runService
+                runService,
+                entitlementResolver
         );
+
+        lenient().when(
+                entitlementResolver.entitlementOf(anyLong()))
+                .thenReturn(new LicenseEntitlement(
+                        LicenseTier.NONE,
+                        LicenseEntitlement.UNLIMITED,
+                        LicenseEntitlement.UNLIMITED,
+                        true,
+                        true
+                ));
     }
 
     @Test

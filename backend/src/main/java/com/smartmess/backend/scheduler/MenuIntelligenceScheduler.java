@@ -14,6 +14,8 @@ import org.springframework.stereotype.Component;
 
 import com.smartmess.backend.entity.Mess;
 import com.smartmess.backend.repository.MessRepository;
+import com.smartmess.backend.service.LicenseEntitlement;
+import com.smartmess.backend.service.LicenseEntitlementResolver;
 import com.smartmess.backend.service.intelligence.AnalysisPeriod;
 import com.smartmess.backend.service.intelligence.AnalysisPeriodResolver;
 import com.smartmess.backend.service.intelligence.ai.MenuIntelligenceRunService;
@@ -31,6 +33,7 @@ public class MenuIntelligenceScheduler {
     private final MessRepository messRepository;
     private final AnalysisPeriodResolver periodResolver;
     private final MenuIntelligenceRunService runService;
+    private final LicenseEntitlementResolver entitlementResolver;
 
     private final AtomicBoolean analysisRunning =
             new AtomicBoolean(false);
@@ -40,11 +43,13 @@ public class MenuIntelligenceScheduler {
     public MenuIntelligenceScheduler(
             MessRepository messRepository,
             AnalysisPeriodResolver periodResolver,
-            MenuIntelligenceRunService runService) {
+            MenuIntelligenceRunService runService,
+            LicenseEntitlementResolver entitlementResolver) {
 
         this.messRepository = messRepository;
         this.periodResolver = periodResolver;
         this.runService = runService;
+        this.entitlementResolver = entitlementResolver;
     }
 
     /*
@@ -87,6 +92,25 @@ public class MenuIntelligenceScheduler {
                 Long messId = mess.getMessId();
 
                 try {
+                    /*
+                     * A mess whose licence tier does not allow the AI
+                     * is skipped. The scheduler must not spend the AI
+                     * budget of the application on a mess that is not
+                     * entitled to it.
+                     */
+                    LicenseEntitlement entitlement =
+                            entitlementResolver.entitlementOf(messId);
+
+                    if (!entitlement.menuIntelligenceEnabled()) {
+                        log.info(
+                                "Skipping menu intelligence analysis. "
+                                        + "The licence tier of the mess "
+                                        + "does not allow it. messId={}",
+                                messId
+                        );
+                        continue;
+                    }
+
                     /*
                      * Each mess uses its own saved analysis period
                      * preference.

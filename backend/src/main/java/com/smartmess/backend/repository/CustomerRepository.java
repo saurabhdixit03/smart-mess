@@ -35,6 +35,16 @@ public interface CustomerRepository
      */
     List<Customer> findAllByMess_MessId(Long messId);
 
+    /**
+     * The number of customers a mess has.
+     *
+     * <p>Used to enforce the customer limit of a licence tier. The
+     * count is over every customer of the mess, not only the active
+     * ones, because a customer that was deactivated still occupies a
+     * slot until the owner deletes it.
+     */
+    long countByMess_MessId(Long messId);
+
     Optional<Customer> findByCustomerIdAndMess_MessId(
             Long customerId,
             Long messId
