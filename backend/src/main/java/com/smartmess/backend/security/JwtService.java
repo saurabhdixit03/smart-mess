@@ -82,9 +82,21 @@ public class JwtService {
             String token,
             Function<Claims, T> claimsResolver) {
 
+        /*
+         * The parser has to use the same clock as the signer.
+         *
+         * The token is signed with the injected clock, so its
+         * expiry is counted from that clock. The parser of the
+         * library validates the expiry against the system clock
+         * unless it is told otherwise, so the two would disagree as
+         * soon as the injected clock is not the system clock. A
+         * token would then be refused as expired while it is still
+         * valid according to the clock that signed it.
+         */
         Claims claims =
                 Jwts.parser()
                         .verifyWith(getSigningKey())
+                        .clock(() -> Date.from(clock.instant()))
                         .build()
                         .parseSignedClaims(token)
                         .getPayload();
