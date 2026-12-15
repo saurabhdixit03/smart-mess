@@ -22,11 +22,40 @@ package com.smartmess.backend.exception;
  * the log of every outage of the licensing service. The type of the
  * failure is kept instead, because it is what tells an operator
  * whether the service was unreachable or refused the request.
+ *
+ * <h2>Diagnostics</h2>
+ *
+ * <p>An operator still has to know which AppSumo call failed and
+ * what AppSumo answered, so the exception carries a small, safe
+ * diagnostic. It names the endpoint and carries the HTTP status and
+ * the {@code error} field of the response, and nothing else.
+ *
+ * <p>The diagnostic is never built from a request. The authorization
+ * code, the client secret, the access token and the request body are
+ * never read, so they cannot reach the log through it. The license
+ * key is never part of it either, because the Licensing API endpoint
+ * does not build one at all.
  */
 public class AppSumoApiException extends RuntimeException {
 
+    /*
+     * The name of the AppSumo endpoint that failed.
+     */
+    private final String endpoint;
+
+    /*
+     * The HTTP status AppSumo answered with, or null when the
+     * service was unreachable.
+     */
+    private final Integer upstreamStatus;
+
+    /*
+     * The error AppSumo reported, or null when it reported none.
+     */
+    private final String upstreamError;
+
     public AppSumoApiException(String message) {
-        super(message);
+        this(message, null, null, null, null);
     }
 
     /**
@@ -41,7 +70,58 @@ public class AppSumoApiException extends RuntimeException {
             String message,
             Throwable cause) {
 
+        this(message, null, null, null, cause);
+    }
+
+    /**
+     * Builds the exception with a safe diagnostic.
+     *
+     * @param message        the message, which never holds a secret
+     * @param endpoint       the name of the AppSumo endpoint, or
+     *                       null when the failure happened before
+     *                       the call
+     * @param upstreamStatus the HTTP status AppSumo answered with,
+     *                       or null
+     * @param upstreamError  the error AppSumo reported, or null
+     * @param cause          the underlying failure, whose message is
+     *                       deliberately not copied
+     */
+    public AppSumoApiException(
+            String message,
+            String endpoint,
+            Integer upstreamStatus,
+            String upstreamError,
+            Throwable cause) {
+
         super(message, sanitized(cause));
+
+        this.endpoint = endpoint;
+        this.upstreamStatus = upstreamStatus;
+        this.upstreamError = upstreamError;
+    }
+
+    /**
+     * The name of the AppSumo endpoint that failed.
+     */
+    public String getEndpoint() {
+        return endpoint;
+    }
+
+    /**
+     * The HTTP status AppSumo answered with, or null.
+     */
+    public Integer getUpstreamStatus() {
+        return upstreamStatus;
+    }
+
+    /**
+     * The error AppSumo reported, or null.
+     *
+     * <p>The value is truncated, because AppSumo does not bound it
+     * and an unbounded body would make the log unreadable.
+     */
+    public String getUpstreamError() {
+        return upstreamError;
     }
 
     /**

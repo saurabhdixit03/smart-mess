@@ -1,5 +1,6 @@
 package com.smartmess.backend.exception;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,6 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
@@ -192,10 +194,147 @@ class GlobalExceptionHandlerTest {
     }
 
     /**
+     * A failure of an AppSumo call is a bad gateway, and not an
+     * internal error. The failure is upstream of this application.
+     */
+    @Test
+    void anAppSumoFailureIsAnsweredWithABadGateway() {
+
+        AppSumoApiException failure = new AppSumoApiException(
+                "The AppSumo authorization could not be completed.",
+                "token",
+                400,
+                "invalid_request",
+                null
+        );
+
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleAppSumoApiException(failure, request());
+
+        assertEquals(
+                HttpStatus.BAD_GATEWAY,
+                response.getStatusCode(),
+                "The failure is upstream, so it must be a bad gateway."
+        );
+
+        assertFalse(
+                response.getBody().isSuccess(),
+                "The response must not report a success."
+        );
+    }
+
+    /**
+     * The response to the client must not expose anything the
+     * upstream said.
+     */
+    @Test
+    void theBadGatewayResponseExposesNoUpstreamDetail() {
+
+        AppSumoApiException failure = new AppSumoApiException(
+                "The AppSumo authorization could not be completed.",
+                "token",
+                400,
+                "invalid_request",
+                null
+        );
+
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleAppSumoApiException(failure, request());
+
+        String body = response.getBody().getMessage();
+
+        assertFalse(
+                body.contains("invalid_request"),
+                "The response must not carry the upstream error: "
+                        + body
+        );
+
+        assertFalse(
+                body.contains("token"),
+                "The response must not carry the endpoint: " + body
+        );
+
+        assertFalse(
+                body.contains("400"),
+                "The response must not carry the upstream status: "
+                        + body
+        );
+    }
+
+    /**
+     * The log line has to name the endpoint and carry the status, so
+     * that an operator can tell the token exchange apart from the
+     * license retrieval and can see what AppSumo answered.
+     */
+    @Test
+    void theBadGatewayIsLoggedWithTheEndpointAndTheStatus() {
+
+        AppSumoApiException failure = new AppSumoApiException(
+                "The AppSumo authorization could not be completed.",
+                "token",
+                400,
+                "invalid_request",
+                null
+        );
+
+        handler.handleAppSumoApiException(failure, request());
+
+        String trace = capturedTrace();
+
+        assertTrue(
+                trace.contains("endpoint=token"),
+                "The endpoint must be logged. The trace was: " + trace
+        );
+
+        assertTrue(
+                trace.contains("status=400"),
+                "The status must be logged. The trace was: " + trace
+        );
+
+        assertTrue(
+                trace.contains("error=invalid_request"),
+                "The upstream error must be logged. The trace was: "
+                        + trace
+        );
+    }
+
+    /**
+     * The log line must not carry the cause chain of the failure.
+     *
+     * <p>The cause of the token endpoint failure holds the request
+     * URI of the exchange, and the message of the HTTP exception of
+     * the underlying client holds the request body with the
+     * authorization code and the client secret.
+     */
+    @Test
+    void theBadGatewayIsLoggedWithoutTheCauseChain() {
+
+        AppSumoApiException failure = new AppSumoApiException(
+                "The AppSumo authorization could not be completed.",
+                "token",
+                400,
+                "invalid_request",
+                new IllegalStateException(
+                        "I/O error on POST request for "
+                                + "\"https://appsumo.com/openid/token/\""
+                                + ": {\"client_secret\":\"a-leaked-secret\"}"
+                )
+        );
+
+        handler.handleAppSumoApiException(failure, request());
+
+        String trace = capturedTrace();
+
+        assertFalse(
+                trace.contains("a-leaked-secret"),
+                "The cause must not be logged: " + trace
+        );
+    }
+
+    /**
      * A request for the log line of the handler.
      */
     private MockHttpServletRequest request() {
-
         MockHttpServletRequest request = new MockHttpServletRequest();
 
         request.setRequestURI("/api/appsumo/oauth/confirm");

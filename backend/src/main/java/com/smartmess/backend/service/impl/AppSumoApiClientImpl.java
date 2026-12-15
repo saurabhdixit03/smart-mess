@@ -12,6 +12,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,6 +43,26 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
 
     private static final String LICENSE_KEY_FORMAT =
             "The AppSumo license key is not valid.";
+
+    /*
+     * The names of the AppSumo endpoints, as they appear in a log.
+     *
+     * <p>They name the endpoint and nothing else. A URL is never
+     * logged, because the URL of the Licensing API call holds the
+     * license key in its path, and the URL of the license call holds
+     * the access token in its query.
+     */
+    private static final String TOKEN_ENDPOINT = "token";
+    private static final String LICENSE_ENDPOINT = "license";
+    private static final String LICENSING_ENDPOINT = "licensing";
+
+    /*
+     * The number of characters of an upstream error that are kept.
+     *
+     * <p>AppSumo does not bound the length of the error, and an
+     * unbounded value would make the log unreadable.
+     */
+    private static final int MAX_UPSTREAM_ERROR_LENGTH = 200;
 
     private final AppSumoProperties properties;
 
@@ -121,16 +142,38 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
                     .retrieve()
                     .body(JsonNode.class);
 
+        } catch (RestClientResponseException exception) {
+            /*
+             * The endpoint is named, so that an operator can tell the
+             * license retrieval apart from the token exchange. The
+             * URL is never part of the diagnostic, because it holds
+             * the access token in its query.
+             */
+            throw new AppSumoApiException(
+                    "The AppSumo license could not be retrieved.",
+                    LICENSE_ENDPOINT,
+                    exception.getStatusCode().value(),
+                    safeUpstreamError(exception),
+                    exception
+            );
+
         } catch (RestClientException exception) {
             throw new AppSumoApiException(
                     "The AppSumo license could not be retrieved.",
+                    LICENSE_ENDPOINT,
+                    null,
+                    null,
                     exception
             );
         }
 
         if (response == null || !response.isObject()) {
             throw new AppSumoApiException(
-                    "The AppSumo license could not be retrieved."
+                    "The AppSumo license could not be retrieved.",
+                    LICENSE_ENDPOINT,
+                    null,
+                    null,
+                    null
             );
         }
 
@@ -138,7 +181,11 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
 
         if (licenseKey == null || licenseKey.isBlank()) {
             throw new AppSumoApiException(
-                    "The AppSumo license could not be retrieved."
+                    "The AppSumo license could not be retrieved.",
+                    LICENSE_ENDPOINT,
+                    null,
+                    null,
+                    null
             );
         }
 
@@ -170,10 +217,30 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
                     .retrieve()
                     .body(JsonNode.class);
 
+        } catch (RestClientResponseException exception) {
+            /*
+             * The status is kept, because it tells an operator
+             * whether the service refused the request or was
+             * unreachable. The upstream error is not read, because
+             * the response of the Licensing API may echo the license
+             * key that the request carried in its path.
+             */
+            throw new AppSumoApiException(
+                    "The AppSumo license details could not be "
+                            + "retrieved.",
+                    LICENSING_ENDPOINT,
+                    exception.getStatusCode().value(),
+                    null,
+                    exception
+            );
+
         } catch (RestClientException exception) {
             throw new AppSumoApiException(
                     "The AppSumo license details could not be "
                             + "retrieved.",
+                    LICENSING_ENDPOINT,
+                    null,
+                    null,
                     exception
             );
         }
@@ -181,7 +248,11 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
         if (response == null || !response.isObject()) {
             throw new AppSumoApiException(
                     "The AppSumo license details could not be "
-                            + "retrieved."
+                            + "retrieved.",
+                    LICENSING_ENDPOINT,
+                    null,
+                    null,
+                    null
             );
         }
 
@@ -230,6 +301,11 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
 
     /**
      * Posts a JSON body and returns the parsed response.
+     *
+     * <p>The endpoint is named in the diagnostic of a failure, so
+     * that an operator can tell the token exchange apart from the
+     * license retrieval. The request is never part of the
+     * diagnostic.
      */
     private JsonNode post(
             String url,
@@ -248,15 +324,91 @@ public class AppSumoApiClientImpl implements AppSumoApiClient {
                     .retrieve()
                     .body(JsonNode.class);
 
+        } catch (RestClientResponseException exception) {
+            throw new AppSumoApiException(
+                    failureMessage,
+                    TOKEN_ENDPOINT,
+                    exception.getStatusCode().value(),
+                    safeUpstreamError(exception),
+                    exception
+            );
+
         } catch (RestClientException exception) {
-            throw new AppSumoApiException(failureMessage, exception);
+            throw new AppSumoApiException(
+                    failureMessage,
+                    TOKEN_ENDPOINT,
+                    null,
+                    null,
+                    exception
+            );
         }
 
         if (response == null || !response.isObject()) {
-            throw new AppSumoApiException(failureMessage);
+            throw new AppSumoApiException(
+                    failureMessage,
+                    TOKEN_ENDPOINT,
+                    null,
+                    null,
+                    null
+            );
         }
 
         return response;
+    }
+
+    /**
+     * Reads the error AppSumo reported, and nothing else.
+     *
+     * <p>Only the {@code error} field of the response body is read.
+     * The body of the token endpoint carries the tokens of a
+     * successful exchange, so no other field is ever touched.
+     *
+     * <p>The value is truncated, because AppSumo does not bound it.
+     */
+    private String safeUpstreamError(
+            RestClientResponseException exception) {
+
+        String body;
+
+        try {
+            body = exception.getResponseBodyAsString();
+
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+
+        JsonNode root;
+
+        try {
+            root = objectMapper.readTree(body);
+
+        } catch (Exception ignored) {
+            /*
+             * The body is not JSON. It is not logged, because it may
+             * hold anything AppSumo chose to send.
+             */
+            return null;
+        }
+
+        if (root == null || !root.isObject()) {
+            return null;
+        }
+
+        String error = text(root, "error");
+
+        if (error == null || error.isBlank()) {
+            return null;
+        }
+
+        if (error.length() > MAX_UPSTREAM_ERROR_LENGTH) {
+            error = error.substring(0, MAX_UPSTREAM_ERROR_LENGTH);
+        }
+
+        return error;
     }
 
     private RestClient buildClient() {

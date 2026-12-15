@@ -9,11 +9,20 @@ vi.mock("@/features/auth/utils/auth.utils", () => ({
 }));
 
 import {
+  claimAppSumoLicense,
   confirmAppSumoLicense,
   getAppSumoLicense,
   getPendingAppSumoLicenses,
   startAppSumoLink,
 } from "./licenseApi";
+
+/*
+ * The base URL of the API, as it is configured.
+ *
+ * <p>It already ends in "/api", so an endpoint must not repeat that
+ * segment.
+ */
+const API_BASE_URL = "http://localhost:8080/api";
 
 function jsonResponse(data: unknown): Response {
   return {
@@ -129,5 +138,126 @@ describe("licenseApi", () => {
     await expect(getAppSumoLicense()).rejects.toThrow(
       "This AppSumo licence is already linked to another mess."
     );
+  });
+
+  /*
+   * The base URL already ends in "/api". An endpoint that repeats
+   * that segment produces a path that no controller maps, and the
+   * request is refused by the security chain before it reaches the
+   * endpoint.
+   *
+   * <p>The assertions are exact, because a substring assertion
+   * passes for a duplicated path as well.
+   */
+  it("builds the start URL without a duplicated api segment", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 204,
+    } as Response);
+
+    await startAppSumoLink();
+
+    const [url] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(
+      `${API_BASE_URL}/appsumo/license/link/start`
+    );
+    expect(url).not.toContain("/api/api/");
+  });
+
+  it("builds the licence URL without a duplicated api segment", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: false,
+        status: null,
+        tierCode: null,
+        reconciled: false,
+        maskedKey: null,
+      })
+    );
+
+    await getAppSumoLicense();
+
+    const [url] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(`${API_BASE_URL}/appsumo/license`);
+    expect(url).not.toContain("/api/api/");
+  });
+
+  it("builds the pending URL without a duplicated api segment", async () => {
+    fetchMock.mockResolvedValue(jsonResponse([]));
+
+    await getPendingAppSumoLicenses();
+
+    const [url] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(
+      `${API_BASE_URL}/appsumo/license/link/pending`
+    );
+    expect(url).not.toContain("/api/api/");
+  });
+
+  it("builds the confirmation URL without a duplicated api segment", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: true,
+        status: "ACTIVE",
+        tierCode: "TIER_2",
+        reconciled: false,
+        maskedKey: "********",
+      })
+    );
+
+    await confirmAppSumoLicense(7);
+
+    const [url] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(
+      `${API_BASE_URL}/appsumo/license/link/confirm`
+    );
+    expect(url).not.toContain("/api/api/");
+  });
+
+  it("builds the claim URL without a duplicated api segment", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: true,
+        status: "ACTIVE",
+        tierCode: "TIER_2",
+        reconciled: false,
+        maskedKey: "********",
+      })
+    );
+
+    await claimAppSumoLicense();
+
+    const [url] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(
+      `${API_BASE_URL}/appsumo/license/link/claim`
+    );
+    expect(url).not.toContain("/api/api/");
+  });
+
+  /*
+   * The claim carries the handoff token in an HttpOnly cookie that
+   * the backend set, so the request has to be sent with credentials.
+   */
+  it("sends the claim request with credentials", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: true,
+        status: "ACTIVE",
+        tierCode: "TIER_2",
+        reconciled: false,
+        maskedKey: "********",
+      })
+    );
+
+    await claimAppSumoLicense();
+
+    const [, options] = fetchMock.mock.calls[0];
+
+    expect(options.credentials).toBe("include");
   });
 });

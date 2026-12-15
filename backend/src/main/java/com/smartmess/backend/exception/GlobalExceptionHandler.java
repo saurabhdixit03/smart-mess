@@ -70,6 +70,42 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(AppSumoApiException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAppSumoApiException(
+            AppSumoApiException exception,
+            HttpServletRequest request) {
+
+        /*
+         * The diagnostic is logged, because an operator has to know
+         * which AppSumo call failed and what AppSumo answered. It
+         * names the endpoint and carries the HTTP status and the
+         * error AppSumo reported, and nothing else.
+         *
+         * <p>The message of the exception is never logged. It is
+         * safe by construction, but the diagnostic says more, and
+         * the cause chain of the exception is printed by the generic
+         * handler only, so it is not printed here.
+         */
+        log.warn(
+                "AppSumo upstream call failed; endpoint={} status={} error={}",
+                exception.getEndpoint(),
+                exception.getUpstreamStatus(),
+                exception.getUpstreamError()
+        );
+
+        /*
+         * A bad gateway, and not an internal error. The failure is
+         * upstream of this application, and a 500 would claim that
+         * the application itself broke.
+         */
+        return failure(
+                HttpStatus.BAD_GATEWAY,
+                "The AppSumo service could not be reached. Please "
+                        + "try again later.",
+                request
+        );
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationException(
             MethodArgumentNotValidException exception,

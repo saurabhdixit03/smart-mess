@@ -44,7 +44,7 @@ export async function startAppSumoLink(): Promise<void> {
   const token = getAccessToken();
 
   const response = await fetch(
-    `${API_BASE_URL}/api/appsumo/license/link/start`,
+    `${API_BASE_URL}/appsumo/license/link/start`,
     {
       method: "POST",
       headers: {
@@ -70,7 +70,7 @@ export async function getAppSumoLicense(): Promise<AppSumoLicense> {
   const token = getAccessToken();
 
   const response = await fetch(
-    `${API_BASE_URL}/api/appsumo/license`,
+    `${API_BASE_URL}/appsumo/license`,
     {
       method: "GET",
       headers: {
@@ -105,7 +105,7 @@ export async function getPendingAppSumoLicenses(): Promise<
   const token = getAccessToken();
 
   const response = await fetch(
-    `${API_BASE_URL}/api/appsumo/license/link/pending`,
+    `${API_BASE_URL}/appsumo/license/link/pending`,
     {
       method: "GET",
       headers: {
@@ -140,7 +140,7 @@ export async function confirmAppSumoLicense(
   const token = getAccessToken();
 
   const response = await fetch(
-    `${API_BASE_URL}/api/appsumo/license/link/confirm`,
+    `${API_BASE_URL}/appsumo/license/link/confirm`,
     {
       method: "POST",
       headers: {
@@ -183,7 +183,7 @@ export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
   const token = getAccessToken();
 
   const response = await fetch(
-    `${API_BASE_URL}/api/appsumo/license/link/claim`,
+    `${API_BASE_URL}/appsumo/license/link/claim`,
     {
       method: "POST",
       headers: {

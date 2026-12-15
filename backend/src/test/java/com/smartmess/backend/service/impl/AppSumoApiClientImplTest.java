@@ -424,6 +424,223 @@ class AppSumoApiClientImplTest {
         );
     }
 
+    /**
+     * The diagnostic has to name the endpoint that failed, so that
+     * an operator can tell the token exchange apart from the license
+     * retrieval.
+     */
+    @Test
+    void theDiagnosticNamesTheEndpointThatFailed() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "invalid_request"}
+                """;
+
+        AppSumoApiException tokenFailure = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        assertEquals(
+                "token",
+                tokenFailure.getEndpoint(),
+                "The token exchange must be named."
+        );
+
+        AppSumoApiException licenseFailure = assertThrows(
+                AppSumoApiException.class,
+                () -> client().fetchLicense("an-access-token")
+        );
+
+        assertEquals(
+                "license",
+                licenseFailure.getEndpoint(),
+                "The license retrieval must be named."
+        );
+
+        AppSumoApiException licensingFailure = assertThrows(
+                AppSumoApiException.class,
+                () -> client().fetchLicenseDetails(LICENSE_KEY)
+        );
+
+        assertEquals(
+                "licensing",
+                licensingFailure.getEndpoint(),
+                "The Licensing API call must be named."
+        );
+    }
+
+    /**
+     * The diagnostic carries the status AppSumo answered with, so
+     * that an operator can tell a refusal from an outage.
+     */
+    @Test
+    void theDiagnosticCarriesTheUpstreamStatus() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "invalid_request"}
+                """;
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        assertEquals(
+                Integer.valueOf(400),
+                exception.getUpstreamStatus(),
+                "The status AppSumo answered with must be kept."
+        );
+    }
+
+    /**
+     * The diagnostic carries the error AppSumo reported, because it
+     * names the cause. It is the only field of the response body
+     * that is read.
+     */
+    @Test
+    void theDiagnosticCarriesTheUpstreamError() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "invalid_request", "detail": "a detail"}
+                """;
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        assertEquals(
+                "invalid_request",
+                exception.getUpstreamError(),
+                "The error AppSumo reported must be kept."
+        );
+    }
+
+    /**
+     * The diagnostic must never carry a secret. It is built from the
+     * response of the token endpoint, which holds the tokens of a
+     * successful exchange, so only the error field is read.
+     */
+    @Test
+    void theDiagnosticNeverCarriesASecret() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "invalid_request",
+                 "access_token": "a-leaked-token",
+                 "refresh_token": "a-leaked-refresh-token",
+                 "client_secret": "a-leaked-secret"}
+                """;
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        String diagnostic = exception.getUpstreamError();
+
+        assertFalse(
+                diagnostic.contains("a-leaked-token"),
+                "The diagnostic must not carry the access token."
+        );
+
+        assertFalse(
+                diagnostic.contains("a-leaked-refresh-token"),
+                "The diagnostic must not carry the refresh token."
+        );
+
+        assertFalse(
+                diagnostic.contains("a-leaked-secret"),
+                "The diagnostic must not carry the client secret."
+        );
+    }
+
+    /**
+     * The diagnostic of the Licensing API call must not carry the
+     * upstream error, because the response of that endpoint may echo
+     * the license key that the request carried in its path.
+     */
+    @Test
+    void theLicensingDiagnosticNeverCarriesTheUpstreamError() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "invalid license key " + LICENSE_KEY}
+                """;
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().fetchLicenseDetails(LICENSE_KEY)
+        );
+
+        assertNull(
+                exception.getUpstreamError(),
+                "The Licensing API must not report an upstream error, "
+                        + "because it may echo the license key."
+        );
+
+        assertFalse(
+                String.valueOf(exception.getUpstreamError())
+                        .contains(LICENSE_KEY),
+                "The license key must never reach the diagnostic."
+        );
+    }
+
+    /**
+     * A body that is not JSON is never logged, because AppSumo may
+     * have sent anything.
+     */
+    @Test
+    void aNonJsonUpstreamBodyProducesNoError() {
+
+        responseStatus = 400;
+        responseBody = "a plain text failure";
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        assertNull(
+                exception.getUpstreamError(),
+                "A body that is not JSON must not be reported."
+        );
+
+        assertEquals(
+                Integer.valueOf(400),
+                exception.getUpstreamStatus(),
+                "The status must still be reported."
+        );
+    }
+
+    /**
+     * An unbounded error is truncated, so that the log stays
+     * readable.
+     */
+    @Test
+    void aLongUpstreamErrorIsTruncated() {
+
+        responseStatus = 400;
+        responseBody = """
+                {"error": "%s"}
+                """.formatted("e".repeat(500));
+
+        AppSumoApiException exception = assertThrows(
+                AppSumoApiException.class,
+                () -> client().exchangeAuthorizationCode("a-code")
+        );
+
+        assertEquals(
+                200,
+                exception.getUpstreamError().length(),
+                "The error must be truncated."
+        );
+    }
+
     @Test
     void aMalformedResponseFails() {
 
