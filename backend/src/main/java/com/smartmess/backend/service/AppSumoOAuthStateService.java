@@ -1,5 +1,6 @@
 package com.smartmess.backend.service;
 
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoCustomerStage;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
 
 /**
@@ -59,6 +60,46 @@ public interface AppSumoOAuthStateService {
      * @param stateId the identifier of the flow.
      */
     void confirmInCurrentTransaction(Long stateId);
+
+    /**
+     * Stages a licence for a customer who arrived through AppSumo.
+     *
+     * <p>AppSumo starts the OAuth flow, so the callback arrives
+     * without a partner issued ticket and without a known owner. The
+     * flow is therefore created here, already staged, with no owner
+     * attached. The owner is bound later, when the customer has
+     * signed up or logged in.
+     *
+     * <p>The returned token identifies the flow. Only its hash is
+     * stored, so a leaked row cannot be redeemed.
+     *
+     * @param licenseKey the complete license key.
+     * @param status     the license status AppSumo reported.
+     * @param tier       the tier, when AppSumo reported one.
+     * @return the handoff token and the identifier of the flow.
+     */
+    AppSumoCustomerStage stageForCustomer(
+            String licenseKey,
+            String status,
+            Integer tier);
+
+
+    /**
+     * Binds a customer initiated flow to an owner.
+     *
+     * <p>The flow is locked, so two concurrent redemptions of the
+     * same token cannot both bind it. A flow that is already bound is
+     * refused, so a token cannot be redeemed twice.
+     *
+     * @param handoffToken the token handed to the browser.
+     * @param ownerId      the owner who authenticated.
+     * @param messId       the mess of that owner.
+     * @return the identifier of the bound flow.
+     */
+    Long bindToOwner(
+            String handoffToken,
+            Long ownerId,
+            Long messId);
 
     /**
      * Marks the staged flows of an owner that have expired.

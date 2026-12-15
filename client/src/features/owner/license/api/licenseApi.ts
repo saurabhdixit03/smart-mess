@@ -165,3 +165,45 @@ export async function confirmAppSumoLicense(
 
   return data.data;
 }
+
+/**
+ * Claims the licence of a customer who activated it on AppSumo.
+ *
+ * The request is sent with credentials, because the handoff token
+ * travels in an HttpOnly cookie that the backend issued when AppSumo
+ * redirected the browser to the callback. The token is never read by
+ * a script, so it cannot be presented by anyone but the browser that
+ * received it.
+ *
+ * The claim is called after the customer has signed up or logged in,
+ * so the licence is linked to the account of the person who
+ * authenticated.
+ */
+export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
+  const token = getAccessToken();
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/appsumo/license/link/claim`,
+    {
+      method: "POST",
+      headers: {
+        ...(token
+          ? {
+              Authorization: `Bearer ${token}`,
+            }
+          : {}),
+      },
+      credentials: "include",
+    }
+  );
+
+  const data: ApiResponse<AppSumoLicense> = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.message || "Unable to link the AppSumo licence."
+    );
+  }
+
+  return data.data;
+}

@@ -21,6 +21,7 @@ import com.smartmess.backend.service.AppSumoApiClient;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoLicenseLinkService;
 import com.smartmess.backend.service.AppSumoOAuthService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoCustomerStage;
 import com.smartmess.backend.service.AppSumoOAuthStateService;
 
 /**
@@ -324,6 +325,221 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
          */
         stateService.confirmInCurrentTransaction(
                 state.getAppSumoOAuthStateId());
+
+        return linked;
+    }
+
+    @Override
+    public AppSumoCustomerStage stageCustomerLicense(String code) {
+
+        requireEnabled();
+
+        if (code == null || code.isBlank()) {
+            throw new BusinessException(
+                    "The AppSumo authorization was not completed."
+            );
+        }
+
+        /*
+         * The AppSumo calls happen before any transaction is opened.
+         * A transaction must never wait on a third party.
+         *
+         * <p>The license key is captured here, because the
+         * authorization code is single use and cannot be exchanged a
+         * second time. It is encrypted by the state service before it
+         * is stored.
+         */
+        AppSumoApiClient.AppSumoTokenResponse token =
+                apiClient.exchangeAuthorizationCode(code);
+
+        AppSumoApiClient.AppSumoLicenseResponse license =
+                apiClient.fetchLicense(token.accessToken());
+
+        Integer tier = null;
+
+        try {
+            AppSumoApiClient.AppSumoLicenseDetails details =
+                    apiClient.fetchLicenseDetails(
+                            license.licenseKey()
+                    );
+
+            tier = details.tier();
+
+        } catch (RuntimeException exception) {
+            /*
+             * The tier is a nice to have at this point. The licence
+             * itself was retrieved, so the flow continues without a
+             * tier and the tier is read again when the licence is
+             * linked.
+             */
+            tier = null;
+        }
+
+        /*
+         * The staging runs in its own transaction, in a separate bean,
+         * so that the flow row is created and locked there.
+         */
+        return stateService.stageForCustomer(
+                license.licenseKey(),
+                license.status(),
+                tier
+        );
+    }
+
+    @Override
+    @Transactional
+    public AppSumoLinkedLicense claimCustomerLicense(String handoffToken) {
+
+        requireEnabled();
+
+        if (handoffToken == null || handoffToken.isBlank()) {
+            throw new BusinessException(
+                    "The AppSumo activation could not be found. "
+                            + "Please start again."
+            );
+        }
+
+        Long ownerId = customerSecurity.getCurrentUserId();
+
+        Long messId = customerSecurity.getCurrentMessId();
+
+        /*
+         * The flow is bound to the authenticated owner first. The
+         * binding runs in a transaction of its own, so the owner lock
+         * and the flow lock are taken there, in the order every
+         * transaction of this flow uses.
+         *
+         * <p>The binding is committed before the link is written. If
+         * the link is refused, because the licence already belongs to
+         * another mess, the flow stays bound and staged. The owner
+         * can then see it in the settings page and act on it, and
+         * the licence is never linked to the wrong mess.
+         */
+        Long stateId = stateService.bindToOwner(
+                handoffToken,
+                ownerId,
+                messId
+        );
+
+        /*
+         * The licence is linked in this transaction, so that the link
+         * and the confirmation of the flow are committed together.
+         */
+        return linkStagedLicense(stateId, messId);
+    }
+
+    /**
+     * Links the staged licence of a flow to a mess and confirms the
+     * flow.
+     *
+     * <p>The method runs in the caller's transaction, so that the
+     * licence and the confirmation of the flow are committed
+     * together. A confirmation in a separate transaction would
+     * commit the confirmation before the licence existed, and a
+     * concurrent redemption would then find the flow confirmed and
+     * return before the licence was linked.
+     */
+    private AppSumoLinkedLicense linkStagedLicense(
+            Long stateId,
+            Long messId) {
+
+        AppSumoOAuthState state = stateRepository
+                .findByIdForUpdate(stateId)
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo activation could not be found."
+                ));
+
+        /*
+         * The flow must belong to the authenticated owner. The binding
+         * checked it already, but the check is repeated here, so that
+         * the licence is never linked to a mess whose owner did not
+         * authenticate.
+         */
+        if (state.getMessOwner() == null
+                || !state.getMessOwner()
+                        .getMessOwnerId()
+                        .equals(customerSecurity.getCurrentUserId())) {
+            /*
+             * The flow belongs to another owner. Nothing about that
+             * flow is revealed.
+             */
+            throw new BusinessException(
+                    "The AppSumo activation could not be found."
+            );
+        }
+
+        if (state.getFlowStatus() == AppSumoOAuthFlowStatus.CONFIRMED) {
+            /*
+             * The licence was already linked. The redemption is
+             * idempotent for the owner who confirmed it.
+             */
+            return linkService.currentLicenseOfMess(messId);
+        }
+
+        if (state.getFlowStatus() != AppSumoOAuthFlowStatus.STAGED) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid."
+            );
+        }
+
+        if (state.getLicenseKeyCiphertext() == null) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid."
+            );
+        }
+
+        String licenseKey = cipher.decrypt(
+                state.getLicenseKeyCiphertext()
+        );
+
+        /*
+         * The current status and tier of the licence are read from
+         * AppSumo before the link is written, so that the committed
+         * state reflects what AppSumo reports now rather than what it
+         * reported when the licence was staged.
+         *
+         * The call happens outside the transaction. The link service
+         * opens its own transaction for the write.
+         */
+        String apiStatus = state.getStagedLicenseStatus();
+
+        String tierCode = null;
+
+        try {
+            AppSumoApiClient.AppSumoLicenseDetails details =
+                    apiClient.fetchLicenseDetails(licenseKey);
+
+            if (details.status() != null) {
+                apiStatus = details.status();
+            }
+
+            if (details.tier() != null) {
+                tierCode = "TIER_" + details.tier();
+            }
+
+        } catch (RuntimeException exception) {
+            /*
+             * The staged status is used when AppSumo cannot be
+             * reached. The link still succeeds, because the licence
+             * was already retrieved and staged.
+             */
+            tierCode = state.getStagedLicenseTier() == null
+                    ? null
+                    : "TIER_" + state.getStagedLicenseTier();
+        }
+
+        if (tierCode == null && state.getStagedLicenseTier() != null) {
+            tierCode = "TIER_" + state.getStagedLicenseTier();
+        }
+
+        AppSumoLinkedLicense linked = linkService.link(
+                licenseKey,
+                messId,
+                apiStatus,
+                tierCode
+        );
+
+        stateService.confirmInCurrentTransaction(stateId);
 
         return linked;
     }

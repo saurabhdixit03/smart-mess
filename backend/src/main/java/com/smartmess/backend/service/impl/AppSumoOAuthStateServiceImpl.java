@@ -20,6 +20,7 @@ import com.smartmess.backend.repository.AppSumoOAuthStateRepository;
 import com.smartmess.backend.repository.MessOwnerRepository;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoOAuthService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoCustomerStage;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
 import com.smartmess.backend.service.AppSumoOAuthStateService;
 
@@ -234,6 +235,168 @@ public class AppSumoOAuthStateServiceImpl
         state.setStagedAt(LocalDateTime.now(clock));
 
         return toStagedLicense(state);
+    }
+
+    @Override
+    @Transactional
+    public AppSumoCustomerStage stageForCustomer(
+            String licenseKey,
+            String status,
+            Integer tier) {
+
+        /*
+         * AppSumo started the flow, so there is no owner to lock and
+         * no earlier flow to supersede. The flow is created already
+         * staged, because the licence is retrieved by the callback
+         * itself and the authorization code cannot be exchanged a
+         * second time.
+         */
+        String handoffToken = generateTicket();
+
+        LocalDateTime expiresAt = LocalDateTime.now(clock)
+                .plusMinutes(
+                        properties.getOauthStateExpirationMinutes()
+                );
+
+        AppSumoOAuthState state = new AppSumoOAuthState();
+
+        state.setStateHash(cipher.stateHash(handoffToken));
+        state.setFlowStatus(AppSumoOAuthFlowStatus.STAGED);
+        state.setRedirectUri(properties.getRedirectUri());
+        state.setExpiresAt(expiresAt);
+        state.setLicenseKeyCiphertext(cipher.encrypt(licenseKey));
+        state.setLicenseKeyLookupHash(cipher.lookupHash(licenseKey));
+        state.setStagedLicenseStatus(status);
+        state.setStagedLicenseTier(tier);
+        state.setStagedAt(LocalDateTime.now(clock));
+
+        stateRepository.save(state);
+
+        return new AppSumoOAuthService.AppSumoCustomerStage(
+                handoffToken,
+                state.getAppSumoOAuthStateId(),
+                expiresAt
+        );
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Long bindToOwner(
+            String handoffToken,
+            Long ownerId,
+            Long messId) {
+
+        String stateHash = cipher.stateHash(handoffToken);
+
+        /*
+         * The flow row is READ first, without a lock, to find out
+         * whether the flow is still usable.
+         *
+         * <p>The lock itself is taken later, after the owner row. A
+         * start takes the owner row first and then updates the flow
+         * rows of the owner, so a binding that took the flow row
+         * first and then wanted the owner row would deadlock with it.
+         * Reading the flow row without a lock breaks the cycle.
+         */
+        AppSumoOAuthState read = stateRepository
+                .findByStateHash(stateHash)
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo activation could not be found. "
+                                + "Please start again."
+                ));
+
+        if (read.getMessOwner() != null) {
+            /*
+             * The flow is already bound. A token is single use, so a
+             * second redemption is refused. Nothing about the flow is
+             * revealed.
+             */
+            throw new BusinessException(
+                    "This AppSumo activation has already been used."
+            );
+        }
+
+        if (read.getFlowStatus() != AppSumoOAuthFlowStatus.STAGED) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        /*
+         * The owner row is locked FIRST, which is the order every
+         * transaction in this service uses. The owner row always
+         * exists, so the lock is always acquired.
+         */
+        MessOwner owner = messOwnerRepository
+                .findByIdForUpdate(ownerId)
+                .orElseThrow(() -> new BusinessException(
+                        "The mess owner could not be found."
+                ));
+
+        /*
+         * The mess of the authenticated owner is the only mess the
+         * licence may be linked to. The check runs before anything is
+         * written, so that a mismatched request cannot consume the
+         * activation.
+         */
+        if (messId != null && !messId.equals(owner.getMess().getMessId())) {
+            throw new BusinessException(
+                    "The AppSumo activation does not belong to this "
+                            + "account."
+            );
+        }
+
+        /*
+         * The flow row is locked now, so two concurrent redemptions
+         * of the same token cannot both bind it. The status is
+         * re-read under the lock, because another redemption may have
+         * bound the flow in the meantime.
+         */
+        AppSumoOAuthState state = stateRepository
+                .findByStateHashForUpdate(stateHash)
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo activation could not be found. "
+                                + "Please start again."
+                ));
+
+        if (state.getMessOwner() != null) {
+            throw new BusinessException(
+                    "This AppSumo activation has already been used."
+            );
+        }
+
+        if (state.getFlowStatus() != AppSumoOAuthFlowStatus.STAGED) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        if (isExpired(state)) {
+            throw new BusinessException(
+                    "This AppSumo activation has expired. "
+                            + "Please start again."
+            );
+        }
+
+        if (state.getLicenseKeyCiphertext() == null) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        /*
+         * Any earlier actionable flow of that owner is superseded, so
+         * that only one flow of an owner is ever actionable.
+         */
+        supersedeActionableFlows(ownerId, state.getAppSumoOAuthStateId());
+
+        state.setMessOwner(owner);
+        state.setMess(owner.getMess());
+
+        return state.getAppSumoOAuthStateId();
     }
 
     @Override

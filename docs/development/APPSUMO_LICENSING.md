@@ -69,7 +69,8 @@ not assumed.
 
 **There is no partner constructed authorization URL.** No official
 source describes an endpoint the partner calls to start an OAuth flow
-against AppSumo. The partner cannot start the flow itself.
+against AppSumo. The partner cannot start the flow itself. AppSumo
+starts it, when the customer activates a licence.
 
 **There is no `state` parameter.** AppSumo neither sends a `state` to
 the partner nor returns one in the callback. The classic OAuth
@@ -89,8 +90,65 @@ be confirmed by an authenticated owner.
 ## The account linking flow
 
 Registration by email and password stays the primary way into Smart
-Mess. Linking a licence is optional and happens afterwards, from the
-Settings page of an authenticated owner.
+Mess. Linking a licence is optional.
+
+There are two ways a customer reaches the licence.
+
+### The customer activates a licence on AppSumo
+
+This is the way the AppSumo documentation describes, and it is the
+one a customer who bought on AppSumo uses. AppSumo starts the OAuth
+flow, so there is no partner state when the callback arrives.
+
+```
+AppSumo  Backend                                      Database
+   |          |                                            |
+   | GET /api/appsumo/oauth/callback?code=...              |
+   |----------->|                                            |
+   |          | exchange the code for a token              |
+   |          | read the licence with the token            |
+   |          | read the tier from the Licensing API       |
+   |          |                                            |
+   |          | stage the licence, encrypted, bound to     |
+   |          | no owner                                   |
+   |          |-------------------------------------------->|
+   |          |                                            |
+   | 302 to the frontend, handoff token in a cookie       |
+   |<----------|                                            |
+```
+
+The customer then signs up or logs in. The licence is linked to the
+account they authenticated with, and only then:
+
+```
+Customer  Frontend            Backend                     Database
+   |          |                    |                          |
+   |          | POST /api/auth/owner/login (or register)    |
+   |          |-------------------->|                          |
+   |          |                    |                          |
+   |          | POST /api/appsumo/license/link/claim        |
+   |          |-------------------->|                          |
+   |          |                    | bind the flow to the     |
+   |          |                    | owner, then link the     |
+   |          |                    | licence                  |
+   |          |-------------------------------------------->|
+```
+
+The handoff token travels in an `HttpOnly` cookie, so a script on
+the page cannot read it. The owner is taken from the authenticated
+session, so the licence is linked to the account of the person who
+signed in, and never to the account of whoever captured the token.
+
+The cookie is `SameSite=None`, because the frontend and the backend
+are on different origins and the claim is a cross site request. A
+`Lax` cookie is only sent on a top level navigation and would never
+reach the claim endpoint.
+
+### The owner links a licence from the settings page
+
+This is the internal flow. It is kept, because an owner who bought
+the licence elsewhere, or who wants to move a licence to another
+mess, starts the linking from the settings page.
 
 ### Stage one, the owner starts the linking
 
@@ -586,7 +644,7 @@ The frontend needs the activation page as well:
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_APPSUMO_ACTIVATION_URL` | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
+| `VITE_APPSUMO_ACTIVATION_URL` | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. It is only used by the internal linking flow, the one an owner starts from the settings page. A customer who activates a licence on AppSumo reaches the callback directly and never uses this value. |
 
 The endpoints themselves are constants of the AppSumo contract and are
 not meant to be changed. They are configurable only so that a test can

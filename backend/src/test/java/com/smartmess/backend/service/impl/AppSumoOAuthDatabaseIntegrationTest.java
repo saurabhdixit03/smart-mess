@@ -50,6 +50,7 @@ import com.smartmess.backend.repository.MessRepository;
 import com.smartmess.backend.security.CustomUserDetails;
 import com.smartmess.backend.service.AppSumoLicenseKeyCipher;
 import com.smartmess.backend.service.AppSumoOAuthService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoCustomerStage;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkStart;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkedLicense;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
@@ -537,12 +538,365 @@ class AppSumoOAuthDatabaseIntegrationTest {
     }
 
     /**
+     * The flow of a customer who activated a licence on AppSumo is
+     * staged, bound to no owner and linked to nobody.
+     */
+    @Test
+    void aCustomerActivationIsStagedAndLinkedToNobody() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoOAuthState state = stateRepository
+                .findById(staged.stateId())
+                .orElseThrow();
+
+        assertEquals(
+                AppSumoOAuthFlowStatus.STAGED,
+                state.getFlowStatus(),
+                "The flow must be staged."
+        );
+
+        assertNull(
+                state.getMessOwner(),
+                "No owner may be attached before the customer has "
+                        + "authenticated."
+        );
+
+        assertFalse(
+                licenseRepository.findByMess_MessId(
+                        fixture.messId()).isPresent(),
+                "Nothing may be linked before the customer has "
+                        + "authenticated."
+        );
+
+        assertFalse(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "No key record may exist before the licence is linked."
+        );
+    }
+
+    /**
+     * The licence is linked to the mess of the owner who signed in,
+     * and only to that mess.
+     */
+    @Test
+    void aCustomerActivationIsLinkedToTheMessOfTheOwnerWhoSignedIn() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoLinkedLicense linked = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.claimCustomerLicense(
+                        staged.handoffToken());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertTrue(linked.linked());
+        assertEquals("ACTIVE", linked.status());
+
+        MessLicense license = licenseRepository
+                .findByMess_MessId(fixture.messId())
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.ACTIVE,
+                license.getLicenseStatus(),
+                "The licence must be active."
+        );
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "Exactly one key record must exist."
+        );
+    }
+
+    /**
+     * The handoff token is single use. A second redemption of the
+     * same token is refused, so a captured token cannot be redeemed
+     * twice.
+     */
+    @Test
+    void aCustomerActivationCannotBeRedeemedTwice() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.claimCustomerLicense(
+                        staged.handoffToken());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertThrows(
+                BusinessException.class,
+                () -> transaction.execute(tx -> {
+
+                    authenticate(fixture.ownerId());
+
+                    try {
+                        return oauthService.claimCustomerLicense(
+                                staged.handoffToken());
+
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                }),
+                "A second redemption of the same token must be refused."
+        );
+    }
+
+    /**
+     * A licence that already belongs to another mess cannot be
+     * claimed by a second account. The link service refuses it, so a
+     * stolen activation cannot take over a licence.
+     */
+    @Test
+    void aCustomerActivationCannotTakeOverALicenceOfAnotherMess() {
+
+        Fixture first = fixture();
+        Fixture second = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        transaction.execute(tx -> {
+
+            authenticate(first.ownerId());
+
+            try {
+                return oauthService.claimCustomerLicense(
+                        staged.handoffToken());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        /*
+         * A second activation of the same licence, claimed by another
+         * account, must be refused. The licence belongs to the first
+         * mess.
+         */
+        AppSumoCustomerStage secondStage = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        assertThrows(
+                BusinessException.class,
+                () -> transaction.execute(tx -> {
+
+                    authenticate(second.ownerId());
+
+                    try {
+                        return oauthService.claimCustomerLicense(
+                                secondStage.handoffToken());
+
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                }),
+                "A licence of another mess must not be claimed."
+        );
+
+        assertTrue(
+                licenseRepository.findByMess_MessId(
+                        first.messId()).isPresent(),
+                "The licence must still belong to the first mess."
+        );
+
+        assertFalse(
+                licenseRepository.findByMess_MessId(
+                        second.messId()).isPresent(),
+                "The second mess must not have gained the licence."
+        );
+    }
+
+    /**
+     * The claim runs its own transaction. The controller calls it
+     * without one, so the claim must open the transaction that
+     * commits the licence and the confirmation of the flow together.
+     */
+    @Test
+    void aClaimLinksTheLicenceWithoutAnOuterTransaction() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        authenticate(fixture.ownerId());
+
+        AppSumoLinkedLicense linked;
+
+        try {
+            /*
+             * No transaction.execute. The claim has to open its own.
+             */
+            linked = oauthService.claimCustomerLicense(
+                    staged.handoffToken());
+
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        assertTrue(linked.linked());
+        assertEquals("ACTIVE", linked.status());
+
+        assertTrue(
+                licenseRepository.findByMess_MessId(
+                        fixture.messId()).isPresent(),
+                "The licence must be linked."
+        );
+
+        AppSumoOAuthState state = stateRepository
+                .findById(staged.stateId())
+                .orElseThrow();
+
+        assertEquals(
+                AppSumoOAuthFlowStatus.CONFIRMED,
+                state.getFlowStatus(),
+                "The flow must be confirmed, so that the activation "
+                        + "cannot be redeemed again."
+        );
+    }
+
+    /**
+     * The flow of a customer who activated a licence on AppSumo and
+     * a start of an owner must not deadlock. The binding takes the
+     * owner lock before the flow lock, which is the order every
+     * transaction of this flow uses.
+     */
+    @Test
+    void aCustomerActivationAndAStartDoNotDeadlock() throws Exception {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        executor.submit(() -> {
+            ready.countDown();
+            try {
+                go.await();
+                transaction.execute(tx -> {
+
+                    authenticate(fixture.ownerId());
+
+                    try {
+                        return oauthService.startLink();
+
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                });
+            } catch (Throwable exception) {
+                failure.compareAndSet(null, exception);
+            }
+        });
+
+        executor.submit(() -> {
+            ready.countDown();
+            try {
+                go.await();
+                transaction.execute(tx -> {
+
+                    authenticate(fixture.ownerId());
+
+                    try {
+                        return oauthService.claimCustomerLicense(
+                                staged.handoffToken());
+
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                });
+            } catch (Throwable exception) {
+                failure.compareAndSet(null, exception);
+            }
+        });
+
+        assertTrue(ready.await(20, TimeUnit.SECONDS));
+        go.countDown();
+
+        executor.shutdown();
+
+        assertTrue(
+                executor.awaitTermination(30, TimeUnit.SECONDS),
+                "The two transactions must not deadlock."
+        );
+
+        assertNull(
+                failure.get(),
+                "Neither transaction may fail: "
+                        + failure.get()
+        );
+    }
+
+    /**
      * A callback and a start must not deadlock.
-     *
-     * <p>The cycle this proves is real. A start takes the owner row
-     * and then updates the flow rows of the owner. A callback that
-     * took the flow row first and then wanted the owner row would
-     * deadlock with it.
      *
      * <p>The interleaving is forced rather than left to chance. One
      * transaction holds the owner row, so the start waits for it. A

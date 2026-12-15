@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+import { useClaimAppSumoLicense } from "@/features/owner/license/hooks/useClaimAppSumoLicense";
+
 import { authApi } from "../api/auth.api";
 import { saveOwnerAuthSession } from "../utils/auth.utils";
 
@@ -13,6 +15,8 @@ export function useOwnerLogin() {
   const [error, setError] =
     useState<string | null>(null);
 
+  const { claim } = useClaimAppSumoLicense();
+
   const login = async (
     payload: OwnerLoginRequest
   ) => {
@@ -25,7 +29,20 @@ export function useOwnerLogin() {
 
       saveOwnerAuthSession(response.data);
 
-      toast.success("Login successful.");
+      /*
+       * The customer may have arrived from AppSumo with a licence
+       * that is waiting to be linked. The licence is linked to the
+       * account that just signed in.
+       */
+      const claimed = await claim();
+
+      if (claimed) {
+        toast.success(
+          "Your AppSumo licence is linked to this mess."
+        );
+      } else {
+        toast.success("Login successful.");
+      }
 
       return response.data;
 

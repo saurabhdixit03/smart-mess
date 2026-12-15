@@ -64,6 +64,21 @@ public class AppSumoOAuthController {
      */
     private static final String TICKET_COOKIE_PATH = "/api/appsumo";
 
+    /*
+     * The name of the cookie that carries the handoff token of a
+     * customer who activated a licence on AppSumo.
+     */
+    private static final String HANDOFF_COOKIE = "sm_appsumo_handoff";
+
+    /*
+     * The path the handoff cookie is scoped to.
+     *
+     * <p>The cookie is only ever sent to the claiming endpoint, so
+     * it is not attached to any other request.
+     */
+    private static final String HANDOFF_COOKIE_PATH =
+            "/api/appsumo/license/link/claim";
+
     private final AppSumoOAuthService oauthService;
 
     private final AppSumoProperties properties;
@@ -141,6 +156,14 @@ public class AppSumoOAuthController {
      * 200 and nothing else, because the Portal requires a 200 that
      * does not redirect. The probe reaches no service and changes
      * nothing.
+     *
+     * <p>Two kinds of callback reach this endpoint. AppSumo starts
+     * the OAuth flow, so the usual callback arrives with an
+     * authorization code and without any partner state. The owner
+     * is not known yet and the licence is staged for whoever signs
+     * up or logs in next. The callback of an owner who started a
+     * linking from the settings page carries the correlation ticket
+     * in a cookie, and that flow keeps its existing behaviour.
      */
     @GetMapping("/oauth/callback")
     public ResponseEntity<Void> callback(
@@ -184,14 +207,18 @@ public class AppSumoOAuthController {
 
         if (ticket == null || ticket.isBlank()) {
             /*
-             * The correlation ticket is missing, so the callback cannot
-             * be tied to an owner. The endpoint is not a sink for a
-             * bare authorization code.
+             * AppSumo started the flow. The customer activated a
+             * licence on AppSumo and AppSumo redirected here with an
+             * authorization code. There is no partner issued ticket,
+             * because the customer never visited the settings page.
+             *
+             * <p>The licence is staged and a single use handoff token
+             * is issued. Nothing is linked, because the customer is
+             * not authenticated yet. The token identifies the staged
+             * licence for the signup or the login that follows, and
+             * the licence is linked only after that.
              */
-            throw new com.smartmess.backend.exception.BusinessException(
-                    "The AppSumo linking request could not be "
-                            + "identified. Please start again."
-            );
+            return stageCustomerLicense(code);
         }
 
         if (code == null || code.isBlank()) {
@@ -292,6 +319,87 @@ public class AppSumoOAuthController {
     }
 
     /**
+     * Claims the licence of a customer who activated it on AppSumo.
+     *
+     * <p>The endpoint is reached after the customer has signed up or
+     * logged in. The handoff token arrives in an HttpOnly cookie, so
+     * it never reaches the client heap, and the owner is taken from
+     * the authenticated session, so the licence is linked to the
+     * account of the person who signed in.
+     *
+     * <p>The token is single use. A second claim of the same token is
+     * refused, and a licence that already belongs to another mess is
+     * refused by the link service.
+     */
+    @PostMapping("/license/link/claim")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<ApiResponse<AppSumoLicenseResponse>> claimLink(
+            HttpServletRequest request) {
+
+        String handoffToken = handoffFrom(request);
+
+        if (handoffToken == null || handoffToken.isBlank()) {
+            throw new com.smartmess.backend.exception.BusinessException(
+                    "The AppSumo activation could not be found. "
+                            + "Please start again."
+            );
+        }
+
+        AppSumoLinkedLicense linked = oauthService.claimCustomerLicense(
+                handoffToken
+        );
+
+        /*
+         * The token is cleared, so that the browser cannot present it
+         * a second time. The attributes match the ones the cookie
+         * was issued with, or the browser does not remove it.
+         */
+        ResponseCookie cleared = ResponseCookie.from(
+                        HANDOFF_COOKIE,
+                        "")
+                .httpOnly(true)
+                .secure(true)
+                .sameSite("None")
+                .path(HANDOFF_COOKIE_PATH)
+                .maxAge(0)
+                .build();
+
+        return ResponseEntity
+                .ok()
+                .header(HttpHeaders.SET_COOKIE, cleared.toString())
+                .body(
+                        ApiResponse.success(
+                                "The AppSumo licence is linked to your mess.",
+                                request.getRequestURI(),
+                                toLicenseResponse(linked)
+                        )
+                );
+    }
+
+    /**
+     * Reads the handoff token from the request.
+     *
+     * <p>The token is only ever read from the cookie. It is never
+     * accepted from a query parameter, because a query parameter
+     * would travel through AppSumo and end up in its access logs and
+     * in the Referer header of any request the page makes.
+     */
+    private String handoffFrom(HttpServletRequest request) {
+
+        if (request.getCookies() == null) {
+            return null;
+        }
+
+        for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
+            if (HANDOFF_COOKIE.equals(cookie.getName())) {
+                return cookie.getValue();
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The licence of the authenticated owner's mess.
      */
     @GetMapping("/license")
@@ -333,6 +441,61 @@ public class AppSumoOAuthController {
 
     private String frontendUrl() {
         return frontendUrl;
+    }
+
+    /**
+     * Stages the licence of a customer who activated it on AppSumo.
+     *
+     * <p>The licence is staged and a single use handoff token is
+     * issued. The token is delivered in an HttpOnly cookie, so a
+     * script on the page cannot read it, and it is scoped to the
+     * claiming endpoint, so it is not attached to any other request.
+     *
+     * <p>The browser goes to the signup page, because the customer
+     * has to have an account before the licence can be linked to it.
+     * A customer who already has an account logs in instead, and the
+     * same token links the licence.
+     *
+     * <p>Nothing is linked here. The customer is not authenticated,
+     * so there is no account to link the licence to.
+     */
+    private ResponseEntity<Void> stageCustomerLicense(String code) {
+
+        AppSumoOAuthService.AppSumoCustomerStage staged =
+                oauthService.stageCustomerLicense(code);
+
+        /*
+         * The handoff cookie is SameSite=None, because the frontend
+         * and the backend are on different origins and the claim is a
+         * cross site request. A Lax cookie is only sent on a top
+         * level navigation, so it would not reach the claim endpoint.
+         *
+         * <p>SameSite=None is only accepted by a browser together
+         * with Secure, so the cookie is secure whenever it is
+         * SameSite=None.
+         */
+        ResponseCookie handoff = ResponseCookie.from(
+                        HANDOFF_COOKIE,
+                        staged.handoffToken())
+                .httpOnly(true)
+                .secure(true)
+                .sameSite("None")
+                .path(HANDOFF_COOKIE_PATH)
+                .maxAge(Duration.ofMinutes(
+                        properties.getOauthStateExpirationMinutes()
+                ))
+                .build();
+
+        return ResponseEntity
+                .status(HttpStatus.FOUND)
+                .location(
+                        java.net.URI.create(
+                                frontendUrl()
+                                        + "/owner/register?appsumo=activate"
+                        )
+                )
+                .header(HttpHeaders.SET_COOKIE, handoff.toString())
+                .build();
     }
 
     /**

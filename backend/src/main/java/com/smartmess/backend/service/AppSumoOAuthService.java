@@ -77,6 +77,39 @@ public interface AppSumoOAuthService {
     AppSumoLinkedLicense currentLicense();
 
     /**
+     * Handles the callback of a customer who activated a licence on
+     * AppSumo.
+     *
+     * <p>AppSumo starts the OAuth flow, so the callback arrives
+     * without a partner issued ticket and without a known owner. The
+     * authorization code is exchanged, the licence is retrieved and
+     * staged, and a single use handoff token is issued. Nothing is
+     * linked, because the customer is not authenticated yet.
+     *
+     * @param code the authorization code from the redirect.
+     * @return the staged licence and the handoff token.
+     */
+    AppSumoCustomerStage stageCustomerLicense(String code);
+
+    /**
+     * Links the licence of a customer initiated flow to the
+     * authenticated owner's mess.
+     *
+     * <p>The method is called after the customer has signed up or
+     * logged in. The handoff token identifies the staged licence, the
+     * owner is taken from the authenticated session, and the licence
+     * is linked to that owner's mess.
+     *
+     * <p>The token is single use. A second redemption of the same
+     * token is refused, and the licence of another mess is refused by
+     * the link service.
+     *
+     * @param handoffToken the token handed to the browser.
+     * @return the linked licence.
+     */
+    AppSumoLinkedLicense claimCustomerLicense(String handoffToken);
+
+    /**
      * The result of starting a linking attempt.
      *
      * @param ticket    the single use correlation ticket.
@@ -84,6 +117,25 @@ public interface AppSumoOAuthService {
      */
     record AppSumoLinkStart(
             String ticket,
+            java.time.LocalDateTime expiresAt
+    ) {
+    }
+
+    /**
+     * A licence that was staged for a customer who arrived through
+     * AppSumo.
+     *
+     * <p>The flow is not bound to an owner yet. The customer has to
+     * sign up or log in first, and only then is the licence linked.
+     *
+     * @param handoffToken the single use token that identifies the
+     *                     flow in the browser.
+     * @param stateId      the identifier of the flow.
+     * @param expiresAt    when the handoff stops being usable.
+     */
+    record AppSumoCustomerStage(
+            String handoffToken,
+            Long stateId,
             java.time.LocalDateTime expiresAt
     ) {
     }

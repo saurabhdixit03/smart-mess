@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useOwnerLogin } from "../hooks/useOwnerLogin";
 
@@ -14,11 +14,29 @@ import {
 export default function OwnerLoginPage() {
   const navigate = useNavigate();
 
+  const [searchParams] = useSearchParams();
+
   const {
     login,
     loading,
     error,
   } = useOwnerLogin();
+
+  /*
+   * The customer arrived from AppSumo with a licence that is waiting
+   * to be linked. The licence is linked to the account they sign in
+   * to.
+   */
+  const fromAppSumo =
+    searchParams.get("appsumo") === "activate";
+
+  /*
+   * The marker is carried over, so that the signup page knows the
+   * customer arrived from AppSumo.
+   */
+  const registerPath = fromAppSumo
+    ? "/owner/register?appsumo=activate"
+    : "/owner/register";
 
   const [email, setEmail] = useState("");
 
@@ -67,6 +85,16 @@ export default function OwnerLoginPage() {
             onSubmit={handleSubmit}
             className="space-y-5"
           >
+
+            {fromAppSumo && (
+              <p
+                role="status"
+                className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm text-[var(--color-text-secondary)]"
+              >
+                Your AppSumo licence is linked to the account you
+                sign in to.
+              </p>
+            )}
 
             <div>
               <Label
@@ -139,7 +167,7 @@ export default function OwnerLoginPage() {
                     variant="outline"
                     fullWidth
                     onClick={() =>
-                      navigate("/owner/register")
+                      navigate(registerPath)
                     }
                   >
                     Register First
@@ -170,7 +198,7 @@ export default function OwnerLoginPage() {
             <button
               type="button"
               onClick={() =>
-                navigate("/owner/register")
+                navigate(registerPath)
               }
               className="font-semibold text-[var(--color-primary)] hover:underline"
             >

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useOwnerRegistration } from "../hooks/useOwnerRegistration";
@@ -15,11 +15,21 @@ import {
 export default function OwnerRegistrationPage() {
   const navigate = useNavigate();
 
+  const [searchParams] = useSearchParams();
+
   const {
     register,
     loading,
     error,
   } = useOwnerRegistration();
+
+  /*
+   * The customer arrived from AppSumo with a licence that is waiting
+   * to be linked. The licence is linked to the account they create
+   * here.
+   */
+  const fromAppSumo =
+    searchParams.get("appsumo") === "activate";
 
   const [fullName, setFullName] = useState("");
   const [messName, setMessName] = useState("");
@@ -70,6 +80,16 @@ export default function OwnerRegistrationPage() {
             onSubmit={handleSubmit}
             className="space-y-5"
           >
+
+            {fromAppSumo && (
+              <p
+                role="status"
+                className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-sm text-[var(--color-text-secondary)]"
+              >
+                Your AppSumo licence is linked to the account you
+                create here.
+              </p>
+            )}
 
             <div>
               <Label htmlFor="fullName" required>

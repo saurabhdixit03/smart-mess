@@ -86,7 +86,7 @@ and they are never meant to be changed in a deployment.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `VITE_APPSUMO_ACTIVATION_URL` | yes | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. |
+| `VITE_APPSUMO_ACTIVATION_URL` | no | The AppSumo page a customer activates a licence from. The owner is sent there, because AppSumo initiates the redirect. It is only used by the internal linking flow, the one an owner starts from the settings page. A customer who activates a licence on AppSumo reaches the callback directly and never uses this value. |
 | `VITE_API_BASE_URL` | yes | The address of the backend. |
 | `VITE_WS_URL` | yes | The address of the WebSocket. |
 
