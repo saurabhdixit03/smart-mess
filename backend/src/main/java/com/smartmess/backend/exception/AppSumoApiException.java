@@ -39,6 +39,13 @@ package com.smartmess.backend.exception;
 public class AppSumoApiException extends RuntimeException {
 
     /*
+     * The number of failures in a cause chain that are named. The
+     * chain is walked with a bound, because a cause that points at
+     * itself would otherwise never end.
+     */
+    private static final int MAX_CAUSE_DEPTH = 10;
+
+    /*
      * The name of the AppSumo endpoint that failed.
      */
     private final String endpoint;
@@ -122,6 +129,61 @@ public class AppSumoApiException extends RuntimeException {
      */
     public String getUpstreamError() {
         return upstreamError;
+    }
+
+    /**
+     * The types of the failures that caused this one.
+     *
+     * <p>The cause chain of this exception has been sanitized, so
+     * every element of it names a class and holds no value. The type
+     * of the underlying failure is what tells an operator whether the
+     * service was unreachable or refused the request, so it is kept
+     * and offered here.
+     */
+    public String getCauseTypes() {
+
+        StringBuilder builder = new StringBuilder();
+
+        Throwable current = getCause();
+
+        int depth = 0;
+
+        while (current != null && depth < MAX_CAUSE_DEPTH) {
+
+            if (depth > 0) {
+                builder.append(" caused by ");
+            }
+
+            builder.append(typeOf(current));
+
+            Throwable next = current.getCause();
+
+            if (next == current) {
+                break;
+            }
+
+            current = next;
+
+            depth++;
+        }
+
+        return builder.toString();
+    }
+
+    /**
+     * The name of the class of a failure.
+     *
+     * <p>A sanitized cause carries the name of the failure it stands
+     * for in its message, because the sanitization replaced the
+     * message with the type and dropped everything else.
+     */
+    private static String typeOf(Throwable failure) {
+
+        if (failure instanceof SanitizedCause sanitized) {
+            return sanitized.getMessage();
+        }
+
+        return failure.getClass().getName();
     }
 
     /**

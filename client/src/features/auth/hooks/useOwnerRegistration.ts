@@ -9,6 +9,8 @@ import type {
   OwnerRegistrationRequest,
 } from "../types/auth.types";
 
+import { toast } from "sonner";
+
 export function useOwnerRegistration() {
   const [loading, setLoading] = useState(false);
   const [error, setError] =
@@ -31,8 +33,24 @@ export function useOwnerRegistration() {
        * The customer may have arrived from AppSumo with a licence
        * that is waiting to be linked. The licence is linked to the
        * account that was just created.
+       *
+       * <p>A failed claim does not fail the registration. The account
+       * exists, and the owner has to be able to reach it. The
+       * failure is reported instead, so that the owner knows the
+       * licence was not linked.
        */
-      await claim();
+      const outcome = await claim();
+
+      if (outcome === "failed") {
+        toast.error(
+          "Your account was created, but your AppSumo licence " +
+            "could not be linked. Please contact support."
+        );
+      } else if (outcome === "linked") {
+        toast.success(
+          "Your AppSumo licence is linked to your mess."
+        );
+      }
 
       return response.data;
     } catch (error) {

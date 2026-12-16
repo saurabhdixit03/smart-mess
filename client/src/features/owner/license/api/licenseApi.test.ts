@@ -9,6 +9,7 @@ vi.mock("@/features/auth/utils/auth.utils", () => ({
 }));
 
 import {
+  AppSumoClaimError,
   claimAppSumoLicense,
   confirmAppSumoLicense,
   getAppSumoLicense,
@@ -259,5 +260,64 @@ describe("licenseApi", () => {
     const [, options] = fetchMock.mock.calls[0];
 
     expect(options.credentials).toBe("include");
+  });
+
+  /*
+   * The failure of a claim has to carry the status, because the
+   * status tells an absent activation apart from a claim that was
+   * refused for another reason. The two have to be told apart, or a
+   * real failure is swallowed.
+   */
+  it("reports the status of a failed claim", async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        timestamp: "2026-12-16T10:00:00",
+        success: false,
+        message:
+          "The AppSumo activation could not be found. Please start again.",
+        path: "/api/appsumo/license/link/claim",
+        data: null,
+      }),
+    } as Response);
+
+    await expect(claimAppSumoLicense()).rejects.toThrow(
+      AppSumoClaimError
+    );
+
+    try {
+      await claimAppSumoLicense();
+
+      expect.unreachable();
+
+    } catch (error) {
+      expect(error).toBeInstanceOf(AppSumoClaimError);
+      expect((error as AppSumoClaimError).status).toBe(400);
+    }
+  });
+
+  /*
+   * A response that is not JSON still has a status, and the status
+   * is what tells the failure apart.
+   */
+  it("reports the status of a claim that answered with no JSON", async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError("Unexpected token");
+      },
+    } as unknown as Response);
+
+    try {
+      await claimAppSumoLicense();
+
+      expect.unreachable();
+
+    } catch (error) {
+      expect(error).toBeInstanceOf(AppSumoClaimError);
+      expect((error as AppSumoClaimError).status).toBe(502);
+    }
   });
 });
