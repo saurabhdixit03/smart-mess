@@ -29,6 +29,14 @@ public class GlobalExceptionHandler {
     private static final Logger log =
             LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+    /*
+     * The number of failures in a cause chain that are named in the
+     * log. A chain deeper than this is a fault of the failure
+     * itself, and the chain is walked with a bound so that a cause
+     * that points at itself ends the walk.
+     */
+    private static final int MAX_CAUSE_DEPTH = 10;
+
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ApiResponse<Void>> handleResourceNotFoundException(
             ResourceNotFoundException exception,
@@ -274,9 +282,9 @@ public class GlobalExceptionHandler {
             HttpServletRequest request) {
 
         log.warn(
-                "Database locking conflict for {}",
+                "Database locking conflict for {}; type={}",
                 request.getRequestURI(),
-                exception
+                exception.getClass().getName()
         );
 
         return failure(
@@ -292,17 +300,92 @@ public class GlobalExceptionHandler {
             Exception exception,
             HttpServletRequest request) {
 
+        /*
+         * The failure is unexpected, so it is logged with its type
+         * and its stack trace.
+         *
+         * <p>The message of the failure is not logged. A message is
+         * prose that any change may fill with a value that must not
+         * reach the log, and the message of a failure that reached
+         * the AppSumo API carries the requested URI, which holds the
+         * license key in its path and the access token in its query.
+         * The same holds for the cause chain.
+         *
+         * <p>The type of every failure in the cause chain is logged
+         * instead. It is what tells an operator whether the service
+         * was unreachable or refused the request, and it cannot hold
+         * a value.
+         *
+         * <p>The stack trace is logged frame by frame, because a
+         * frame names a class and a line and carries nothing that
+         * was written by hand.
+         */
         log.error(
-                "Unexpected error for {}",
+                "Unexpected error for {}; type={}",
                 request.getRequestURI(),
-                exception
+                causeTypes(exception)
         );
+
+        for (StackTraceElement frame : exception.getStackTrace()) {
+            log.error("  at {}", frame);
+        }
 
         return failure(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "An unexpected error occurred. Please try again later.",
                 request
         );
+    }
+
+    /**
+     * The types of the failure and of every failure that caused it.
+     *
+     * <p>Only the types are collected. A message is prose that any
+     * change may fill with a value that must not reach the log, and
+     * the message of a failure that reached the AppSumo API carries
+     * the requested URI, which holds the license key in its path and
+     * the access token in its query.
+     *
+     * <p>The chain is walked with a bound, because a cause that
+     * points at itself would otherwise never end.
+     */
+    private String causeTypes(Throwable failure) {
+
+        /*
+         * An AppSumo failure carries its own sanitized chain, whose
+         * elements name the type of the failure they stand for. It
+         * knows how to name them.
+         */
+        if (failure instanceof AppSumoApiException appSumoFailure) {
+            return appSumoFailure.getCauseTypes();
+        }
+
+        StringBuilder builder = new StringBuilder();
+
+        Throwable current = failure;
+
+        int depth = 0;
+
+        while (current != null && depth < MAX_CAUSE_DEPTH) {
+
+            if (depth > 0) {
+                builder.append(" caused by ");
+            }
+
+            builder.append(current.getClass().getName());
+
+            Throwable next = current.getCause();
+
+            if (next == current) {
+                break;
+            }
+
+            current = next;
+
+            depth++;
+        }
+
+        return builder.toString();
     }
 
     private ResponseEntity<ApiResponse<Void>> failure(

@@ -26,6 +26,9 @@ import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkedLicense;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
 
 import jakarta.servlet.http.HttpServletRequest;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import jakarta.validation.Valid;
 
 /**
@@ -50,6 +53,9 @@ import jakarta.validation.Valid;
 @RestController
 @RequestMapping("/api/appsumo")
 public class AppSumoOAuthController {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(AppSumoOAuthController.class);
 
     /*
      * The name of the cookie that carries the correlation ticket.
@@ -218,6 +224,10 @@ public class AppSumoOAuthController {
              * licence for the signup or the login that follows, and
              * the licence is linked only after that.
              */
+            log.info(
+                    "AppSumo customer callback received; a licence "
+                            + "will be staged for the customer.");
+
             return stageCustomerLicense(code);
         }
 
@@ -338,6 +348,22 @@ public class AppSumoOAuthController {
 
         String handoffToken = handoffFrom(request);
 
+        /*
+         * The claim was attempted. Only the fact that it was
+         * attempted is logged, and whether the browser presented the
+         * cookie. The token itself is never logged.
+         *
+         * <p>The presence of the cookie is the diagnostic that
+         * matters. A missing cookie means the browser did not deliver
+         * it, which is what a blocked third party cookie looks like.
+         * A present cookie means the token was rejected by the
+         * service, which is a different failure.
+         */
+        log.info(
+                "AppSumo licence claim attempted; handoffCookiePresent={}.",
+                handoffToken != null && !handoffToken.isBlank()
+        );
+
         if (handoffToken == null || handoffToken.isBlank()) {
             throw new com.smartmess.backend.exception.BusinessException(
                     "The AppSumo activation could not be found. "
@@ -345,8 +371,38 @@ public class AppSumoOAuthController {
             );
         }
 
-        AppSumoLinkedLicense linked = oauthService.claimCustomerLicense(
-                handoffToken
+        AppSumoLinkedLicense linked;
+
+        try {
+            linked = oauthService.claimCustomerLicense(handoffToken);
+
+        } catch (RuntimeException exception) {
+            /*
+             * The claim failed.
+             *
+             * <p>Neither the message nor the cause chain of the
+             * failure is logged. A message is prose that a future
+             * change could fill with a licence key, and the cause
+             * chain of a failure that reached the upstream API holds
+             * the requested URI, which carries the licence key in its
+             * path.
+             *
+             * <p>The type of the failure is logged instead. It is
+             * enough to tell a rejected activation from an upstream
+             * failure, and it cannot hold a value.
+             */
+            log.warn(
+                    "AppSumo licence claim failed; type={}.",
+                    exception.getClass().getSimpleName()
+            );
+
+            throw exception;
+        }
+
+        log.info(
+                "AppSumo licence claim succeeded; linked={} status={}.",
+                linked.linked(),
+                linked.status()
         );
 
         /*
@@ -461,8 +517,43 @@ public class AppSumoOAuthController {
      */
     private ResponseEntity<Void> stageCustomerLicense(String code) {
 
-        AppSumoOAuthService.AppSumoCustomerStage staged =
-                oauthService.stageCustomerLicense(code);
+        AppSumoOAuthService.AppSumoCustomerStage staged;
+
+        try {
+            staged = oauthService.stageCustomerLicense(code);
+
+        } catch (RuntimeException exception) {
+            /*
+             * The staging failed.
+             *
+             * <p>Neither the message nor the cause chain of the
+             * failure is logged, for the same reason as in the claim.
+             * The authorization code and the access token travel
+             * through this call, and a failure of the upstream API
+             * carries the requested URI in its cause chain.
+             */
+            log.warn(
+                    "AppSumo customer licence staging failed; type={}.",
+                    exception.getClass().getSimpleName()
+            );
+
+            throw exception;
+        }
+
+        /*
+         * The licence was staged for a customer who has not
+         * authenticated yet.
+         *
+         * <p>Only the fact that a flow was created and its identifier
+         * are logged. The licence key, the handoff token and the
+         * authorization code are never logged.
+         */
+        log.info(
+                "AppSumo licence staged for a customer; stateId={} "
+                        + "expiresAt={}.",
+                staged.stateId(),
+                staged.expiresAt()
+        );
 
         /*
          * The handoff cookie is SameSite=None, because the frontend

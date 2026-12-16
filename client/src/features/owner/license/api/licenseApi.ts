@@ -167,6 +167,24 @@ export async function confirmAppSumoLicense(
 }
 
 /**
+ * The failure of an AppSumo claim.
+ *
+ * The status is kept, because it tells an absent activation apart
+ * from a claim that was refused for another reason. The two have to
+ * be told apart: an absent activation is nothing to report, while a
+ * refused claim is a failure the customer has to hear about.
+ */
+export class AppSumoClaimError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "AppSumoClaimError";
+    this.status = status;
+  }
+}
+
+/**
  * Claims the licence of a customer who activated it on AppSumo.
  *
  * The request is sent with credentials, because the handoff token
@@ -197,11 +215,26 @@ export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
     }
   );
 
-  const data: ApiResponse<AppSumoLicense> = await response.json();
+  let data: ApiResponse<AppSumoLicense>;
+
+  try {
+    data = await response.json();
+
+  } catch {
+    /*
+     * The response was not JSON. The status still tells what
+     * happened, so it is reported with the status.
+     */
+    throw new AppSumoClaimError(
+      "Unable to link the AppSumo licence.",
+      response.status
+    );
+  }
 
   if (!response.ok) {
-    throw new Error(
-      data.message || "Unable to link the AppSumo licence."
+    throw new AppSumoClaimError(
+      data.message || "Unable to link the AppSumo licence.",
+      response.status
     );
   }
 

@@ -33,12 +33,21 @@ export function useOwnerLogin() {
        * The customer may have arrived from AppSumo with a licence
        * that is waiting to be linked. The licence is linked to the
        * account that just signed in.
+       *
+       * <p>A failed claim does not fail the login. The owner has to
+       * be able to reach their mess, and the failure is reported
+       * instead, so that the owner knows the licence was not linked.
        */
-      const claimed = await claim();
+      const outcome = await claim();
 
-      if (claimed) {
+      if (outcome === "linked") {
         toast.success(
           "Your AppSumo licence is linked to this mess."
+        );
+      } else if (outcome === "failed") {
+        toast.error(
+          "You are signed in, but your AppSumo licence could not " +
+            "be linked. Please contact support."
         );
       } else {
         toast.success("Login successful.");
