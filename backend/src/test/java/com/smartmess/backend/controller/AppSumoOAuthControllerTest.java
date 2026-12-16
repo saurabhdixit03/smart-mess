@@ -429,12 +429,17 @@ class AppSumoOAuthControllerTest {
     }
 
     /**
-     * The handoff token is delivered in an HttpOnly cookie, so a
-     * script on the page cannot read it, and it is scoped to the
-     * claiming endpoint.
+     * The handoff token is delivered in the URL fragment of the
+     * redirect.
+     *
+     * <p>A fragment is used because a browser never sends it to a
+     * server, so the token cannot leak into a request line, into a
+     * referer header or into an access log. It also does not depend
+     * on a cookie being delivered across origins, which is what
+     * broke the production claim.
      */
     @Test
-    void theCustomerCallbackDeliversTheHandoffTokenInAnHttpOnlyCookie()
+    void theCustomerCallbackDeliversTheHandoffTokenInTheUrlFragment()
             throws Exception {
 
         when(oauthService.stageCustomerLicense("a-code"))
@@ -446,47 +451,47 @@ class AppSumoOAuthControllerTest {
 
         mockMvc.perform(get("/api/appsumo/oauth/callback")
                         .param("code", "a-code"))
-                .andExpect(header().exists(HttpHeaders.SET_COOKIE))
+                .andExpect(status().isFound())
+                .andExpect(result -> {
+                    String location = result.getResponse()
+                            .getHeader(HttpHeaders.LOCATION);
+
+                    assertTrue(
+                            location.contains("#token=a-handoff-token"),
+                            "The handoff token must be delivered in "
+                                    + "the fragment of the redirect."
+                    );
+                });
+    }
+
+    /**
+     * The handoff token is no longer delivered in a cookie at all.
+     *
+     * <p>The cookie was the root cause of the production failure: the
+     * claim is a cross site request, and a browser that blocks third
+     * party cookies did not deliver the SameSite=None handoff
+     * cookie, so the claim was refused before it reached the service.
+     */
+    @Test
+    void theCustomerCallbackSetsNoHandoffCookie() throws Exception {
+
+        when(oauthService.stageCustomerLicense("a-code"))
+                .thenReturn(new AppSumoCustomerStage(
+                        "a-handoff-token",
+                        7L,
+                        LocalDateTime.now().plusMinutes(15)
+                ));
+
+        mockMvc.perform(get("/api/appsumo/oauth/callback")
+                        .param("code", "a-code"))
                 .andExpect(result -> {
                     String cookie = result.getResponse()
                             .getHeader(HttpHeaders.SET_COOKIE);
 
-                    assertTrue(
-                            cookie.contains(
-                                    "sm_appsumo_handoff=a-handoff-token"),
-                            "The handoff token must be delivered in "
-                                    + "the cookie."
-                    );
-
-                    assertTrue(
-                            cookie.contains("HttpOnly"),
-                            "The cookie must be HttpOnly, so that a "
-                                    + "script on the page cannot read it."
-                    );
-
-                    assertTrue(
-                            cookie.contains("SameSite=None"),
-                            "The cookie must be SameSite=None. The "
-                                    + "frontend and the backend are on "
-                                    + "different origins, so the claim "
-                                    + "is a cross site request. A Lax "
-                                    + "cookie is only sent on a top "
-                                    + "level navigation and would never "
-                                    + "reach the claim endpoint."
-                    );
-
-                    assertTrue(
-                            cookie.contains("Secure"),
-                            "A SameSite=None cookie is only accepted "
-                                    + "by a browser together with "
-                                    + "Secure."
-                    );
-
-                    assertTrue(
-                            cookie.contains(
-                                    "Path=/api/appsumo/license/link/claim"),
-                            "The cookie must be scoped to the claiming "
-                                    + "endpoint."
+                    assertNull(
+                            cookie,
+                            "The handoff must not be delivered in a "
+                                    + "cookie any more."
                     );
                 });
     }
@@ -518,8 +523,7 @@ class AppSumoOAuthControllerTest {
 
     /**
      * The licence is linked to the account of the person who signed
-     * in, and the handoff token is cleared so that it cannot be
-     * presented a second time.
+     * in.
      */
     @Test
     @WithMockUser(roles = "OWNER")
@@ -536,59 +540,112 @@ class AppSumoOAuthControllerTest {
                 ));
 
         mockMvc.perform(post("/api/appsumo/license/link/claim")
-                        .cookie(new Cookie(
-                                "sm_appsumo_handoff",
-                                "a-handoff-token"
-                        )))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"handoffToken\": \"a-handoff-token\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true))
-                .andExpect(result -> {
-                    String cookie = result.getResponse()
-                            .getHeader(HttpHeaders.SET_COOKIE);
-
-                    assertTrue(
-                            cookie.contains("sm_appsumo_handoff="),
-                            "The token must be cleared, so that the "
-                                    + "browser cannot present it again."
-                    );
-
-                    assertTrue(
-                            cookie.contains("Max-Age=0"),
-                            "The cleared cookie must expire at once."
-                    );
-
-                    assertTrue(
-                            cookie.contains("SameSite=None"),
-                            "The cleared cookie must carry the same "
-                                    + "attributes as the issued one, or "
-                                    + "the browser does not remove it."
-                    );
-
-                    assertTrue(
-                            cookie.contains("Secure"),
-                            "The cleared cookie must carry the same "
-                                    + "attributes as the issued one, or "
-                                    + "the browser does not remove it."
-                    );
-                });
+                .andExpect(jsonPath("$.success").value(true));
 
         verify(oauthService)
                 .claimCustomerLicense("a-handoff-token");
     }
 
     /**
-     * A claim without the handoff cookie is refused. The endpoint is
+     * A claim without the handoff token is refused. The endpoint is
      * not a sink for a licence without the token that identifies it.
      */
     @Test
     @WithMockUser(roles = "OWNER")
-    void aClaimWithoutTheHandoffCookieIsRejected() throws Exception {
+    void aClaimWithoutTheHandoffTokenIsRejected() throws Exception {
+
+        mockMvc.perform(post("/api/appsumo/license/link/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        verify(oauthService, never())
+                .claimCustomerLicense(anyString());
+    }
+
+    /**
+     * A claim with an empty body is refused.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void aClaimWithAnEmptyBodyIsRejected() throws Exception {
 
         mockMvc.perform(post("/api/appsumo/license/link/claim"))
                 .andExpect(status().isBadRequest());
 
         verify(oauthService, never())
                 .claimCustomerLicense(anyString());
+    }
+
+    /**
+     * The resumption issues a fresh handoff token for a staged
+     * licence, so that a customer whose credential was lost does not
+     * have to buy the licence again.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void theResumptionReturnsAFreshHandoffToken() throws Exception {
+
+        when(oauthService.resumeCustomerLicense(7L, "a-code"))
+                .thenReturn(new AppSumoCustomerStage(
+                        "a-fresh-token",
+                        7L,
+                        LocalDateTime.now().plusMinutes(15)
+                ));
+
+        mockMvc.perform(post("/api/appsumo/license/link/resume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"stateId\": 7, \"code\": \"a-code\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.handoffToken")
+                        .value("a-fresh-token"))
+                .andExpect(jsonPath("$.data.stateId").value(7));
+
+        verify(oauthService).resumeCustomerLicense(7L, "a-code");
+    }
+
+    /**
+     * A resumption without the identifier of the flow is refused.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void aResumptionWithoutAStateIsRejected() throws Exception {
+
+        mockMvc.perform(post("/api/appsumo/license/link/resume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\": \"a-code\"}"))
+                .andExpect(status().isBadRequest());
+
+        verify(oauthService, never())
+                .resumeCustomerLicense(any(), any());
+    }
+
+    /**
+     * A resumption whose flow holds a different licence is refused,
+     * and nothing about the staged licence is revealed.
+     */
+    @Test
+    @WithMockUser(roles = "OWNER")
+    void aResumptionOfAnotherLicenceIsRejected() throws Exception {
+
+        when(oauthService.resumeCustomerLicense(7L, "a-code"))
+                .thenThrow(new BusinessException(
+                        "The AppSumo activation does not belong to "
+                                + "this account."
+                ));
+
+        mockMvc.perform(post("/api/appsumo/license/link/resume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"stateId\": 7, \"code\": \"a-code\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false));
     }
 
     @Test

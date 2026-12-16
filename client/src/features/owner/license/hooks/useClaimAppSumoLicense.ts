@@ -5,6 +5,10 @@ import {
   claimAppSumoLicense,
 } from "../api/licenseApi";
 
+import {
+  takePendingHandoffToken,
+} from "../utils/appsumoHandoff";
+
 /**
  * The outcome of an AppSumo claim.
  *
@@ -30,21 +34,35 @@ export type AppSumoClaimOutcome =
  * error the customer has to see, because it means the customer did
  * not come from AppSumo. Every other failure is reported.
  *
- * The function is exported on its own, so that it can be covered
- * without a DOM environment. The frontend test setup deliberately
- * has no DOM and no testing library.
+ * The token is taken from the address bar once. The token was
+ * captured when the application started, and it is handed out once,
+ * so a second call finds nothing. React StrictMode mounts a
+ * component twice, and a customer who signs in twice would otherwise
+ * present the same token twice. The backend refuses a second claim
+ * of the same token, so the second attempt has to be turned into an
+ * absent activation rather than a failure the customer is shown.
  */
 export async function claimAppSumoLicenseIfPresent(): Promise<AppSumoClaimOutcome> {
+  const handoffToken = takePendingHandoffToken();
+
+  if (!handoffToken) {
+    /*
+     * There is no activation to claim. The customer did not arrive
+     * from AppSumo, or the activation was already claimed.
+     */
+    return "absent";
+  }
+
   try {
-    await claimAppSumoLicense();
+    await claimAppSumoLicense(handoffToken);
 
     return "linked";
 
   } catch (error) {
     /*
      * The activation was absent. The backend answers a claim that
-     * found no activation with a 400, because there was no cookie
-     * and no token to identify a flow.
+     * found no activation with a 400, because there was no token to
+     * identify a flow.
      *
      * <p>Several refusals carry that status, so the message decides
      * as well. A claim that found no activation says so, and a claim

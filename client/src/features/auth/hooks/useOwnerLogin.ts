@@ -34,6 +34,10 @@ export function useOwnerLogin() {
        * that is waiting to be linked. The licence is linked to the
        * account that just signed in.
        *
+       * <p>The handoff token is taken from the address bar and sent
+       * in the body of the claim. It is taken once, so a repeated
+       * sign in does not present the same token twice.
+       *
        * <p>A failed claim does not fail the login. The owner has to
        * be able to reach their mess, and the failure is reported
        * instead, so that the owner knows the licence was not linked.

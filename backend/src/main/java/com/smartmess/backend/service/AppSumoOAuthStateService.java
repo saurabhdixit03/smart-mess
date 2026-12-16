@@ -111,4 +111,29 @@ public interface AppSumoOAuthStateService {
      * @return the number of flows that were cleared.
      */
     int clearExpiredStagedFlows();
+
+    /**
+     * Issues a fresh handoff token for a staged flow.
+     *
+     * <p>The hash of the previous token is overwritten, so the previous
+     * credential is dead the moment the new one exists. The staged
+     * licence itself is untouched: the encrypted key and the lookup
+     * hash of the licence are preserved, so no licence is duplicated
+     * and no AppSumo call is needed.
+     *
+     * <p>The flow is locked, so two concurrent resumptions cannot both
+     * issue a token, and the last one wins while the other token is
+     * dead.
+     *
+     * @param stateId    the identifier of the staged flow.
+     * @param licenseKey the complete license key that is already
+     *                   staged on the flow. It is compared against
+     *                   the staged licence, so that a token cannot
+     *                   be issued for a flow that holds a different
+     *                   licence.
+     * @return the fresh handoff token and the expiry of the flow.
+     */
+    AppSumoCustomerStage reissueHandoffToken(
+            Long stateId,
+            String licenseKey);
 }

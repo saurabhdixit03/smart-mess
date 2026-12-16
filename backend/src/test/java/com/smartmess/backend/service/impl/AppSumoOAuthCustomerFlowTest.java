@@ -1,6 +1,7 @@
 package com.smartmess.backend.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -392,6 +393,159 @@ class AppSumoOAuthCustomerFlowTest {
         order.verify(messOwnerRepository).findByIdForUpdate(OWNER_ID);
         order.verify(stateRepository).findByStateHashForUpdate(
                 "a-state-hash");
+    }
+
+    /**
+     * A customer whose handoff credential was lost cannot recover it,
+     * because only a hash of the token was stored. The resumption
+     * issues a fresh token for the same staged licence, so the
+     * customer does not have to buy the licence again.
+     *
+     * <p>The staged licence is preserved. Only the credential changes.
+     */
+    @Test
+    void aResumptionIssuesAFreshTokenAndPreservesTheStagedLicence() {
+
+        AppSumoOAuthState staged = unboundState();
+
+        when(stateRepository.findByIdForUpdate(STATE_ID))
+                .thenReturn(Optional.of(staged));
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(cipher.stateHash(anyString())).thenReturn("a-new-state-hash");
+
+        AppSumoCustomerStage resumed = service.reissueHandoffToken(
+                STATE_ID,
+                LICENSE_KEY
+        );
+
+        assertNotNull(resumed.handoffToken());
+
+        assertTrue(
+                resumed.handoffToken().length() >= 40,
+                "The fresh token must carry at least 256 bits of "
+                        + "encoded entropy."
+        );
+
+        assertEquals(STATE_ID, resumed.stateId());
+
+        assertNotNull(
+                staged.getLicenseKeyCiphertext(),
+                "The encrypted licence must survive the resumption."
+        );
+
+        assertEquals(
+                "a-lookup-hash",
+                staged.getLicenseKeyLookupHash(),
+                "The staged licence must survive the resumption."
+        );
+
+        assertEquals(
+                "a-new-state-hash",
+                staged.getStateHash(),
+                "Only the hash of the fresh token may be stored."
+        );
+    }
+
+    /**
+     * The previous credential is dead the moment the new one exists.
+     * The hash of the previous token is overwritten, so the previous
+     * token no longer identifies the flow.
+     */
+    @Test
+    void aResumptionInvalidatesThePreviousCredential() {
+
+        AppSumoOAuthState staged = unboundState();
+
+        String previousHash = staged.getStateHash();
+
+        when(stateRepository.findByIdForUpdate(STATE_ID))
+                .thenReturn(Optional.of(staged));
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(cipher.stateHash(anyString())).thenReturn("a-new-state-hash");
+
+        service.reissueHandoffToken(STATE_ID, LICENSE_KEY);
+
+        assertNotEquals(
+                previousHash,
+                staged.getStateHash(),
+                "The hash of the previous token must be overwritten, "
+                        + "so that the previous token is dead."
+        );
+    }
+
+    /**
+     * The resumption is guarded by the AppSumo account. A caller who
+     * authorised a different AppSumo account must not obtain a token
+     * for somebody else's staged licence.
+     *
+     * <p>The identifier of the flow alone is not enough, because it is
+     * a sequential database identifier that could be enumerated.
+     */
+    @Test
+    void aResumptionOfAnotherLicenceIsRefused() {
+
+        AppSumoOAuthState staged = unboundState();
+
+        when(stateRepository.findByIdForUpdate(STATE_ID))
+                .thenReturn(Optional.of(staged));
+        when(cipher.lookupHash("a-different-license-key"))
+                .thenReturn("a-different-lookup-hash");
+
+        BusinessException exception = assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(
+                        STATE_ID,
+                        "a-different-license-key"
+                )
+        );
+
+        assertTrue(
+                exception.getMessage().contains("does not belong"),
+                "The refusal must say that the activation does not "
+                        + "belong to the account."
+        );
+
+        assertEquals(
+                "a-state-hash",
+                staged.getStateHash(),
+                "The credential must not change when the licence does "
+                        + "not match."
+        );
+    }
+
+    /**
+     * A flow that is not staged holds no licence to resume.
+     */
+    @Test
+    void aResumptionOfAConfirmedFlowIsRefused() {
+
+        AppSumoOAuthState confirmed = unboundState();
+        confirmed.setFlowStatus(AppSumoOAuthFlowStatus.CONFIRMED);
+
+        when(stateRepository.findByIdForUpdate(STATE_ID))
+                .thenReturn(Optional.of(confirmed));
+
+        assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
+        );
+    }
+
+    /**
+     * An unknown flow is refused.
+     */
+    @Test
+    void aResumptionOfAnUnknownFlowIsRefused() {
+
+        when(stateRepository.findByIdForUpdate(STATE_ID))
+                .thenReturn(Optional.empty());
+
+        assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
+        );
     }
 
     private AppSumoOAuthState unboundState() {

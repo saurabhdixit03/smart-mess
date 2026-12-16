@@ -1366,6 +1366,133 @@ class AppSumoOAuthDatabaseIntegrationTest {
     }
 
     /**
+     * A customer whose handoff credential was lost cannot recover it,
+     * because only a hash of the token was stored. The resumption
+     * issues a fresh token for the same staged licence, so the
+     * customer does not have to buy the licence again.
+     *
+     * <p>The staged licence is preserved and no licence is
+     * duplicated. Only the credential changes.
+     */
+    @Test
+    void aResumptionIssuesAFreshTokenAndPreservesTheStagedLicence() {
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoCustomerStage resumed = transaction.execute(tx ->
+                stateService.reissueHandoffToken(
+                        staged.stateId(),
+                        licenseKey));
+
+        assertNotNull(resumed.handoffToken());
+
+        assertFalse(
+                staged.handoffToken().equals(
+                        resumed.handoffToken()),
+                "The fresh token must differ from the previous one."
+        );
+
+        AppSumoOAuthState state = stateRepository
+                .findById(staged.stateId())
+                .orElseThrow();
+
+        assertNotNull(
+                state.getLicenseKeyCiphertext(),
+                "The encrypted licence must survive the resumption."
+        );
+
+        assertEquals(
+                cipher.lookupHash(licenseKey),
+                state.getLicenseKeyLookupHash(),
+                "The staged licence must survive the resumption."
+        );
+
+        assertEquals(
+                cipher.stateHash(resumed.handoffToken()),
+                state.getStateHash(),
+                "Only the hash of the fresh token may be stored."
+        );
+    }
+
+    /**
+     * The previous credential is dead the moment the new one exists.
+     * A claim with the previous token is refused.
+     */
+    @Test
+    void aResumptionInvalidatesThePreviousCredential() {
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        transaction.execute(tx ->
+                stateService.reissueHandoffToken(
+                        staged.stateId(),
+                        licenseKey));
+
+        assertThrows(
+                BusinessException.class,
+                () -> transaction.execute(tx ->
+                        stateService.bindToOwner(
+                                staged.handoffToken(),
+                                1L,
+                                1L)),
+                "The previous token must be dead after the resumption."
+        );
+    }
+
+    /**
+     * The resumption is guarded by the AppSumo account. A caller who
+     * authorised a different AppSumo account must not obtain a token
+     * for somebody else's staged licence.
+     *
+     * <p>The identifier of the flow alone is not enough, because it is
+     * a sequential database identifier that could be enumerated.
+     */
+    @Test
+    void aResumptionOfAnotherLicenceIsRefused() {
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        assertThrows(
+                BusinessException.class,
+                () -> transaction.execute(tx ->
+                        stateService.reissueHandoffToken(
+                                staged.stateId(),
+                                licenseKey())),
+                "The resumption must refuse a licence that is not the "
+                        + "one that is staged."
+        );
+
+        AppSumoOAuthState state = stateRepository
+                .findById(staged.stateId())
+                .orElseThrow();
+
+        assertEquals(
+                cipher.stateHash(staged.handoffToken()),
+                state.getStateHash(),
+                "The credential must not change when the licence does "
+                        + "not match."
+        );
+    }
+
+    /**
      * Authenticates the given owner for the current thread.
      */
     private void authenticate(Long ownerId) {

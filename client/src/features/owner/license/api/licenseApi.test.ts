@@ -14,6 +14,7 @@ import {
   confirmAppSumoLicense,
   getAppSumoLicense,
   getPendingAppSumoLicenses,
+  resumeAppSumoLicense,
   startAppSumoLink,
 } from "./licenseApi";
 
@@ -230,7 +231,7 @@ describe("licenseApi", () => {
       })
     );
 
-    await claimAppSumoLicense();
+    await claimAppSumoLicense("a-handoff-token");
 
     const [url] = fetchMock.mock.calls[0];
 
@@ -241,10 +242,14 @@ describe("licenseApi", () => {
   });
 
   /*
-   * The claim carries the handoff token in an HttpOnly cookie that
-   * the backend set, so the request has to be sent with credentials.
+   * The handoff token travels in the body of the request.
+   *
+   * <p>It used to travel in a SameSite=None cookie. The claim is a
+   * cross site request, and a browser that blocks third party cookies
+   * did not deliver that cookie, so the claim was refused before it
+   * ever reached the backend.
    */
-  it("sends the claim request with credentials", async () => {
+  it("sends the handoff token in the body of the claim", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         linked: true,
@@ -255,11 +260,80 @@ describe("licenseApi", () => {
       })
     );
 
-    await claimAppSumoLicense();
+    await claimAppSumoLicense("a-handoff-token");
 
     const [, options] = fetchMock.mock.calls[0];
 
-    expect(options.credentials).toBe("include");
+    expect(options.body).toBe(
+      JSON.stringify({ handoffToken: "a-handoff-token" })
+    );
+  });
+
+  /*
+   * The claim no longer depends on a cookie being delivered across
+   * origins, so it must not ask for credentials.
+   */
+  it("does not send credentials on the claim request", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: true,
+        status: "ACTIVE",
+        tierCode: "TIER_2",
+        reconciled: false,
+        maskedKey: "********",
+      })
+    );
+
+    await claimAppSumoLicense("a-handoff-token");
+
+    const [, options] = fetchMock.mock.calls[0];
+
+    expect(options.credentials).toBeUndefined();
+  });
+
+  it("sends the bearer token on the claim request", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        linked: true,
+        status: "ACTIVE",
+        tierCode: "TIER_2",
+        reconciled: false,
+        maskedKey: "********",
+      })
+    );
+
+    await claimAppSumoLicense("a-handoff-token");
+
+    const [, options] = fetchMock.mock.calls[0];
+
+    expect(options.headers.Authorization).toBe("Bearer a-token");
+  });
+
+  /*
+   * The resumption carries the identifier of the flow and a fresh
+   * AppSumo authorization code, so that the backend can prove that
+   * the caller owns the staged licence.
+   */
+  it("sends the state and the code on the resumption", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        handoffToken: "a-fresh-token",
+        stateId: 7,
+        expiresAt: "2026-12-16T10:15:00",
+      })
+    );
+
+    const resumed = await resumeAppSumoLicense(7, "a-code");
+
+    const [url, options] = fetchMock.mock.calls[0];
+
+    expect(url).toBe(
+      `${API_BASE_URL}/appsumo/license/link/resume`
+    );
+    expect(options.body).toBe(
+      JSON.stringify({ stateId: 7, code: "a-code" })
+    );
+    expect(resumed.handoffToken).toBe("a-fresh-token");
   });
 
   /*
@@ -282,12 +356,12 @@ describe("licenseApi", () => {
       }),
     } as Response);
 
-    await expect(claimAppSumoLicense()).rejects.toThrow(
+    await expect(claimAppSumoLicense("a-handoff-token")).rejects.toThrow(
       AppSumoClaimError
     );
 
     try {
-      await claimAppSumoLicense();
+      await claimAppSumoLicense("a-handoff-token");
 
       expect.unreachable();
 
@@ -311,7 +385,7 @@ describe("licenseApi", () => {
     } as unknown as Response);
 
     try {
-      await claimAppSumoLicense();
+      await claimAppSumoLicense("a-handoff-token");
 
       expect.unreachable();
 

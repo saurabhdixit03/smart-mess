@@ -110,6 +110,34 @@ public interface AppSumoOAuthService {
     AppSumoLinkedLicense claimCustomerLicense(String handoffToken);
 
     /**
+     * Issues a fresh handoff token for a licence that was staged but
+     * never claimed.
+     *
+     * <p>A customer whose handoff credential was lost cannot recover
+     * it, because only a hash of the token was stored. The
+     * resumption issues a new token for the same staged licence, so
+     * the customer does not have to buy the licence again.
+     *
+     * <p>The caller authorises against AppSumo once more. The fresh
+     * token is issued only when the licence key AppSumo returns is
+     * the key that is already staged on the flow. The AppSumo
+     * account is therefore the proof of ownership, and a caller who
+     * authorises a different AppSumo account cannot obtain a token
+     * for somebody else's staged licence.
+     *
+     * <p>The staged licence is not duplicated and the AppSumo licence
+     * is not touched. Only the credential changes.
+     *
+     * @param stateId the identifier of the staged flow to resume.
+     * @param code    the authorization code of a fresh AppSumo OAuth
+     *                consent for the same licence.
+     * @return the fresh handoff token and the expiry of the flow.
+     */
+    AppSumoCustomerStage resumeCustomerLicense(
+            Long stateId,
+            String code);
+
+    /**
      * The result of starting a linking attempt.
      *
      * @param ticket    the single use correlation ticket.

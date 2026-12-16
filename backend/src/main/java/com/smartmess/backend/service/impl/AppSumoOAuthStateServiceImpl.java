@@ -400,6 +400,100 @@ public class AppSumoOAuthStateServiceImpl
     }
 
     @Override
+    @Transactional
+    public AppSumoCustomerStage reissueHandoffToken(
+            Long stateId,
+            String licenseKey) {
+
+        /*
+         * The flow row is locked, so two concurrent resumptions of
+         * the same flow cannot both issue a token.
+         */
+        AppSumoOAuthState state = stateRepository
+                .findByIdForUpdate(stateId)
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo activation could not be found. "
+                                + "Please start again."
+                ));
+
+        if (state.getFlowStatus() != AppSumoOAuthFlowStatus.STAGED) {
+            /*
+             * The flow is not staged, so there is no licence to
+             * resume. A confirmed flow was already linked, and an
+             * expired or superseded flow no longer holds a licence.
+             */
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        if (state.getLicenseKeyCiphertext() == null) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        /*
+         * The licence that is staged on the flow must be the licence
+         * the caller authorised against AppSumo.
+         *
+         * <p>The comparison is made on the keyed lookup hash, so the
+         * complete licence key never has to be compared in clear
+         * text, and a caller who authorised a different AppSumo
+         * account cannot obtain a token for this flow.
+         */
+        String stagedLookupHash = state.getLicenseKeyLookupHash();
+
+        if (stagedLookupHash == null
+                || !stagedLookupHash.equals(
+                        cipher.lookupHash(licenseKey))) {
+
+            /*
+             * Nothing about the staged licence is revealed. The
+             * caller authorised a different AppSumo account, so this
+             * flow does not belong to them.
+             */
+            throw new BusinessException(
+                    "The AppSumo activation does not belong to this "
+                            + "account."
+            );
+        }
+
+        /*
+         * The flow is extended, so that a customer who takes longer
+         * than the original window still has time to sign up or log
+         * in.
+         */
+        LocalDateTime expiresAt = LocalDateTime.now(clock)
+                .plusMinutes(
+                        properties.getOauthStateExpirationMinutes()
+                );
+
+        state.setExpiresAt(expiresAt);
+
+        /*
+         * The hash of the previous token is overwritten. The previous
+         * credential is therefore dead the moment the new token
+         * exists, and it cannot be redeemed afterwards.
+         *
+         * <p>Only the hash of the new token is stored. The token
+         * itself is returned to the caller, which delivers it to the
+         * browser in the URL fragment.
+         */
+        String handoffToken = generateTicket();
+
+        state.setStateHash(cipher.stateHash(handoffToken));
+
+        return new AppSumoCustomerStage(
+                handoffToken,
+                state.getAppSumoOAuthStateId(),
+                expiresAt
+        );
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void confirmInCurrentTransaction(Long stateId) {
 
