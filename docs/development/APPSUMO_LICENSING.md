@@ -113,7 +113,7 @@ AppSumo  Backend                                      Database
    |          | no owner                                   |
    |          |-------------------------------------------->|
    |          |                                            |
-   | 302 to the frontend, handoff token in a cookie       |
+   | 302 to the frontend, handoff token in the fragment   |
    |<----------|                                            |
 ```
 
@@ -134,15 +134,71 @@ Customer  Frontend            Backend                     Database
    |          |-------------------------------------------->|
 ```
 
-The handoff token travels in an `HttpOnly` cookie, so a script on
-the page cannot read it. The owner is taken from the authenticated
-session, so the licence is linked to the account of the person who
-signed in, and never to the account of whoever captured the token.
+The handoff token travels in the URL fragment of the redirect. A
+browser never sends a fragment to a server, so the token cannot be
+blocked by a cookie policy and it does not travel in a request line,
+in a referer header or in an access log.
 
-The cookie is `SameSite=None`, because the frontend and the backend
-are on different origins and the claim is a cross site request. A
-`Lax` cookie is only sent on a top level navigation and would never
-reach the claim endpoint.
+The frontend reads the fragment when the application starts and
+removes it from the address bar with `history.replaceState` before it
+does anything else. The token then travels in the body of the
+authenticated claim.
+
+The owner is taken from the authenticated session, so the licence is
+linked to the account of the person who signed in, and never to the
+account of whoever captured the token. The handoff token is not an
+authentication credential and is never used as one.
+
+The token is taken once. It is captured when the application starts,
+because a customer who already has an account goes from the signup
+page to the login page and React Router does not carry a fragment
+across that navigation, and it is handed out once, because React
+StrictMode mounts every component twice and a customer who signs in
+twice would otherwise present the same token twice.
+
+### Why the fragment and not a cookie
+
+The token used to travel in a `SameSite=None` cookie. The claim is a
+cross site request, and a browser that blocks third party cookies did
+not deliver that cookie. The claim was therefore refused before it
+ever reached the service, and the staged licence was never linked.
+
+A URL fragment has no such dependency. It also keeps the token out of
+every server that might see a request line or a referer header.
+
+### Recovering a licence whose handoff credential was lost
+
+A customer whose token was lost cannot recover it, because only a
+SHA-256 hash of the token was stored. The staged licence can be
+resumed instead:
+
+```
+Customer  Frontend            Backend                AppSumo
+   |          |                    |                     |
+   |          | POST /api/appsumo/license/link/resume    |
+   |          |-------------------->|                     |
+   |          |                    | exchange the code   |
+   |          |                    |-------------------->|
+   |          |                    | read the licence    |
+   |          |                    |<--------------------|
+   |          |                    |                     |
+   |          |                    | the licence key must |
+   |          |                    | match the staged one|
+   |          |                    | rotate the token    |
+   |          |                    | hash                |
+   |          |                    |                     |
+   |          | a fresh token      |                     |
+   |          |<-------------------|                     |
+```
+
+The AppSumo account is the proof of ownership. The identifier of the
+flow alone is not enough, because it is a sequential database
+identifier that could be enumerated.
+
+The rotation overwrites the stored hash, so the previous credential is
+dead the moment the new one exists. The encrypted licence and its
+lookup hash are preserved, the flow is extended, and no licence is
+duplicated and no AppSumo licence is touched.
 
 ### The owner links a licence from the settings page
 
