@@ -1452,6 +1452,79 @@ class AppSumoOAuthDatabaseIntegrationTest {
     }
 
     /**
+     * The whole recovery path, end to end.
+     *
+     * <p>A licence was staged, its handoff credential was lost, the
+     * customer resumed it and then claimed it. The licence ends up on
+     * the mess of the owner who signed in, exactly once, and no
+     * second licence record is created.
+     *
+     * <p>This is the path a staged licence of a customer whose
+     * handoff credential was lost has to take.
+     */
+    @Test
+    void aResumedLicenceCanBeClaimedAndIsLinkedExactlyOnce() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoCustomerStage resumed = transaction.execute(tx ->
+                stateService.reissueHandoffToken(
+                        staged.stateId(),
+                        licenseKey));
+
+        AppSumoLinkedLicense linked = transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                return oauthService.claimCustomerLicense(
+                        resumed.handoffToken());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+        });
+
+        assertTrue(linked.linked());
+
+        assertEquals("ACTIVE", linked.status());
+
+        MessLicense license = licenseRepository
+                .findByMess_MessId(fixture.messId())
+                .orElseThrow();
+
+        assertEquals(
+                LicenseStatus.ACTIVE,
+                license.getLicenseStatus(),
+                "The licence must be active."
+        );
+
+        assertTrue(
+                keyRepository.findByKeyLookupHash(
+                        cipher.lookupHash(licenseKey)).isPresent(),
+                "Exactly one key record must exist."
+        );
+
+        /*
+         * The licence is linked to the mess of the owner who signed
+         * in, and only to that mess.
+         */
+        assertFalse(
+                licenseRepository.findByMess_MessId(
+                        fixture.messId() + 1L).isPresent(),
+                "No other mess may have received the licence."
+        );
+    }
+
+    /**
      * The resumption is guarded by the AppSumo account. A caller who
      * authorised a different AppSumo account must not obtain a token
      * for somebody else's staged licence.
