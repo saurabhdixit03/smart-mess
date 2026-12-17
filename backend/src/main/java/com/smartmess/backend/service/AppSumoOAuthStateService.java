@@ -115,6 +115,15 @@ public interface AppSumoOAuthStateService {
     /**
      * Issues a fresh handoff token for a staged flow.
      *
+     * <p>The flow is found by the licence the caller authorised
+     * against AppSumo, not by an identifier the caller supplies. A
+     * sequential identifier could be enumerated, and a customer has
+     * no way of learning it.
+     *
+     * <p>Only an unbound flow is resumed. A flow that an owner has
+     * already claimed belongs to that owner, and its credential is
+     * never rotated.
+     *
      * <p>The hash of the previous token is overwritten, so the previous
      * credential is dead the moment the new one exists. The staged
      * licence itself is untouched: the encrypted key and the lookup
@@ -125,12 +134,11 @@ public interface AppSumoOAuthStateService {
      * issue a token, and the last one wins while the other token is
      * dead.
      *
-     * @param stateId    the identifier of the staged flow.
-     * @param licenseKey the complete license key that is already
-     *                   staged on the flow. It is compared against
-     *                   the staged licence, so that a token cannot
-     *                   be issued for a flow that holds a different
-     *                   licence.
+     * @param stateId    the identifier of the staged flow, when the
+     *                   caller knows it. It is only used to refuse a
+     *                   request that names a different flow.
+     * @param licenseKey the complete license key that AppSumo
+     *                   returned for the caller.
      * @return the fresh handoff token and the expiry of the flow.
      */
     AppSumoCustomerStage reissueHandoffToken(

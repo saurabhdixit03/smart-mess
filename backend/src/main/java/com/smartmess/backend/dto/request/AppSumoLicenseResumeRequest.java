@@ -21,7 +21,14 @@ package com.smartmess.backend.dto.request;
  * identifier and could be enumerated, which is why the matching
  * AppSumo authorisation is required.
  *
- * @param stateId the identifier of the staged flow to resume.
+ * <p>The identifier is optional. The flow is found by the licence
+ * that AppSumo returns, and the identifier is only used to refuse a
+ * request that names a different flow. A customer has no way of
+ * learning the identifier of their own flow, so requiring it would
+ * make the endpoint unusable for the customer it was written for.
+ *
+ * @param stateId the identifier of the staged flow to resume, when
+ *                the caller knows it.
  * @param code    the authorization code of a fresh AppSumo OAuth
  *                consent for the same licence.
  */

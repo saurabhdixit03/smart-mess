@@ -65,6 +65,8 @@ export function useAppSumoLicense() {
 
   const [starting, setStarting] = useState(false);
 
+  const [resuming, setResuming] = useState(false);
+
   const [confirming, setConfirming] = useState(false);
 
   /*
@@ -156,6 +158,36 @@ export function useAppSumoLicense() {
   }, []);
 
   /**
+   * Resumes an activation whose handoff credential was lost.
+   *
+   * <p>The customer is sent to AppSumo again. AppSumo redirects the
+   * browser to the backend callback, and the callback reuses the flow
+   * that already holds the licence and issues a fresh token for it.
+   * The browser then comes back to the frontend with the fresh token
+   * in the URL fragment, and the licence is linked.
+   *
+   * <p>The licence is not staged twice, and no AppSumo licence is
+   * touched.
+   */
+  const resume = useCallback(async (): Promise<void> => {
+    setResuming(true);
+    setError(null);
+
+    const activationUrl = import.meta.env
+      .VITE_APPSUMO_ACTIVATION_URL;
+
+    if (!activationUrl) {
+      setError(
+        "The AppSumo activation page is not configured. Please contact support."
+      );
+      setResuming(false);
+      return;
+    }
+
+    window.location.href = activationUrl;
+  }, []);
+
+  /**
    * Confirms a staged licence.
    */
   const confirm = useCallback(
@@ -197,8 +229,10 @@ export function useAppSumoLicense() {
     error,
     outcome,
     starting,
+    resuming,
     confirming,
     start,
+    resume,
     confirm,
     refresh: load,
   };

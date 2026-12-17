@@ -104,6 +104,11 @@ class AppSumoOAuthCustomerFlowTest {
         when(cipher.stateHash(anyString())).thenReturn("a-state-hash");
         when(cipher.encrypt(LICENSE_KEY)).thenReturn(new byte[]{1, 2, 3});
         when(cipher.lookupHash(LICENSE_KEY)).thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatus(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.empty());
 
         AppSumoCustomerStage staged = service.stageForCustomer(
                 LICENSE_KEY,
@@ -179,6 +184,90 @@ class AppSumoOAuthCustomerFlowTest {
         assertNotNull(
                 captor.getValue().getLicenseKeyCiphertext(),
                 "The staged key must be stored encrypted."
+        );
+    }
+
+    /**
+     * A customer whose handoff credential was lost comes back to
+     * AppSumo and authorises again, which brings the callback here a
+     * second time for the same licence.
+     *
+     * <p>The flow that already holds the licence is reused, so that
+     * the licence is not staged twice, and a fresh token is issued
+     * for it.
+     */
+    @Test
+    void stagingForACustomerReusesTheFlowOfAnUnboundLicence() {
+
+        AppSumoOAuthState existing = unboundState();
+
+        String previousHash = existing.getStateHash();
+
+        when(cipher.lookupHash(LICENSE_KEY)).thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatus(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.of(existing));
+        when(cipher.stateHash(anyString())).thenReturn("a-new-state-hash");
+
+        AppSumoCustomerStage staged = service.stageForCustomer(
+                LICENSE_KEY,
+                "active",
+                1
+        );
+
+        assertEquals(
+                STATE_ID,
+                staged.stateId(),
+                "The flow that already holds the licence must be "
+                        + "reused, so that the licence is not staged "
+                        + "twice."
+        );
+
+        assertNotEquals(
+                previousHash,
+                existing.getStateHash(),
+                "The hash of the previous token must be overwritten, "
+                        + "so that the previous token is dead."
+        );
+
+        verify(stateRepository, never()).save(any());
+
+        assertNotNull(
+                existing.getLicenseKeyCiphertext(),
+                "The encrypted licence must survive."
+        );
+    }
+
+    /**
+     * A flow that an owner has already claimed belongs to that owner,
+     * and it is never reused. The customer who owns that licence
+     * stages a flow of their own.
+     */
+    @Test
+    void stagingForACustomerNeverReusesABoundFlow() {
+
+        AppSumoOAuthState bound = unboundState();
+        bound.setMessOwner(owner());
+
+        when(cipher.stateHash(anyString())).thenReturn("a-state-hash");
+        when(cipher.encrypt(LICENSE_KEY)).thenReturn(new byte[]{1, 2, 3});
+        when(cipher.lookupHash(LICENSE_KEY)).thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatus(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.empty());
+
+        service.stageForCustomer(LICENSE_KEY, "active", 1);
+
+        verify(stateRepository).save(any());
+
+        assertEquals(
+                "a-state-hash",
+                bound.getStateHash(),
+                "The credential of a bound flow must not change."
         );
     }
 
@@ -408,10 +497,13 @@ class AppSumoOAuthCustomerFlowTest {
 
         AppSumoOAuthState staged = unboundState();
 
-        when(stateRepository.findByIdForUpdate(STATE_ID))
-                .thenReturn(Optional.of(staged));
         when(cipher.lookupHash(LICENSE_KEY))
                 .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.of(staged));
         when(cipher.stateHash(anyString())).thenReturn("a-new-state-hash");
 
         AppSumoCustomerStage resumed = service.reissueHandoffToken(
@@ -459,10 +551,13 @@ class AppSumoOAuthCustomerFlowTest {
 
         String previousHash = staged.getStateHash();
 
-        when(stateRepository.findByIdForUpdate(STATE_ID))
-                .thenReturn(Optional.of(staged));
         when(cipher.lookupHash(LICENSE_KEY))
                 .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.of(staged));
         when(cipher.stateHash(anyString())).thenReturn("a-new-state-hash");
 
         service.reissueHandoffToken(STATE_ID, LICENSE_KEY);
@@ -486,12 +581,14 @@ class AppSumoOAuthCustomerFlowTest {
     @Test
     void aResumptionOfAnotherLicenceIsRefused() {
 
-        AppSumoOAuthState staged = unboundState();
-
-        when(stateRepository.findByIdForUpdate(STATE_ID))
-                .thenReturn(Optional.of(staged));
         when(cipher.lookupHash("a-different-license-key"))
                 .thenReturn("a-different-lookup-hash");
+
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-different-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.empty());
 
         BusinessException exception = assertThrows(
                 BusinessException.class,
@@ -499,6 +596,123 @@ class AppSumoOAuthCustomerFlowTest {
                         STATE_ID,
                         "a-different-license-key"
                 )
+        );
+
+        assertTrue(
+                exception.getMessage().contains("could not be found"),
+                "The refusal must say that the activation could not be "
+                        + "found."
+        );
+    }
+
+    /**
+     * A flow that an owner has already claimed belongs to that owner,
+     * and its credential is never rotated.
+     *
+     * <p>A binding is committed before the licence is linked, so a
+     * flow whose link failed stays bound and staged. Rotating its
+     * credential would leave it in a limbo that nobody can resolve:
+     * the new token could never be redeemed, because a bound flow is
+     * refused, and the old token would be dead.
+     */
+    @Test
+    void aResumptionOfABoundFlowIsRefused() {
+
+        AppSumoOAuthState bound = unboundState();
+        bound.setMessOwner(owner());
+
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.empty());
+
+        assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY),
+                "The credential of a bound flow must never be rotated."
+        );
+
+        assertEquals(
+                "a-state-hash",
+                bound.getStateHash(),
+                "The credential of a bound flow must not change."
+        );
+    }
+
+    /**
+     * An expired flow holds a licence that the sweep is about to
+     * clear. It is not extended, because a resumption of an expired
+     * flow would keep the staged licence alive for ever, one
+     * extension at a time.
+     */
+    @Test
+    void aResumptionOfAnExpiredFlowIsRefused() {
+
+        AppSumoOAuthState expired = unboundState();
+        expired.setExpiresAt(now().minusMinutes(1));
+
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.of(expired));
+
+        BusinessException exception = assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
+        );
+
+        assertTrue(
+                exception.getMessage().contains("expired"),
+                "The refusal must say that the activation expired."
+        );
+    }
+
+    /**
+     * An unknown licence is refused.
+     */
+    @Test
+    void aResumptionOfAnUnknownFlowIsRefused() {
+
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.empty());
+
+        assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
+        );
+    }
+
+    /**
+     * A request that names a different flow than the one that holds
+     * the licence is refused, and nothing about either is revealed.
+     */
+    @Test
+    void aResumptionThatNamesAnotherFlowIsRefused() {
+
+        AppSumoOAuthState staged = unboundState();
+
+        when(cipher.lookupHash(LICENSE_KEY))
+                .thenReturn("a-lookup-hash");
+        when(stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        "a-lookup-hash",
+                        AppSumoOAuthFlowStatus.STAGED))
+                .thenReturn(Optional.of(staged));
+
+        BusinessException exception = assertThrows(
+                BusinessException.class,
+                () -> service.reissueHandoffToken(999L, LICENSE_KEY)
         );
 
         assertTrue(
@@ -510,41 +724,7 @@ class AppSumoOAuthCustomerFlowTest {
         assertEquals(
                 "a-state-hash",
                 staged.getStateHash(),
-                "The credential must not change when the licence does "
-                        + "not match."
-        );
-    }
-
-    /**
-     * A flow that is not staged holds no licence to resume.
-     */
-    @Test
-    void aResumptionOfAConfirmedFlowIsRefused() {
-
-        AppSumoOAuthState confirmed = unboundState();
-        confirmed.setFlowStatus(AppSumoOAuthFlowStatus.CONFIRMED);
-
-        when(stateRepository.findByIdForUpdate(STATE_ID))
-                .thenReturn(Optional.of(confirmed));
-
-        assertThrows(
-                BusinessException.class,
-                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
-        );
-    }
-
-    /**
-     * An unknown flow is refused.
-     */
-    @Test
-    void aResumptionOfAnUnknownFlowIsRefused() {
-
-        when(stateRepository.findByIdForUpdate(STATE_ID))
-                .thenReturn(Optional.empty());
-
-        assertThrows(
-                BusinessException.class,
-                () -> service.reissueHandoffToken(STATE_ID, LICENSE_KEY)
+                "The credential must not change."
         );
     }
 

@@ -261,14 +261,17 @@ export type AppSumoLicenseResume = {
  * Issues a fresh handoff token for a licence that was staged but
  * never claimed.
  *
- * The backend authorises the caller against AppSumo once more and
- * issues the fresh token only when the licence AppSumo returns is
- * the licence that is already staged. The AppSumo account is
+ * The backend authorises the caller against AppSumo once more, finds
+ * the flow that already holds the licence AppSumo returns, and issues
+ * the fresh token only for that flow. The AppSumo account is
  * therefore the proof of ownership.
+ *
+ * The identifier of the flow is optional. A customer has no way of
+ * learning it, and the flow is found by the licence.
  */
 export async function resumeAppSumoLicense(
-  stateId: number,
-  code: string
+  code: string,
+  stateId?: number
 ): Promise<AppSumoLicenseResume> {
   const token = getAccessToken();
 
@@ -284,7 +287,9 @@ export async function resumeAppSumoLicense(
             }
           : {}),
       },
-      body: JSON.stringify({ stateId, code }),
+      body: JSON.stringify(
+        stateId === undefined ? { code } : { stateId, code }
+      ),
     }
   );
 

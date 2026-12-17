@@ -169,36 +169,42 @@ every server that might see a request line or a referer header.
 ### Recovering a licence whose handoff credential was lost
 
 A customer whose token was lost cannot recover it, because only a
-SHA-256 hash of the token was stored. The staged licence can be
-resumed instead:
+SHA-256 hash of the token was stored. There are two ways to recover.
 
-```
-Customer  Frontend            Backend                AppSumo
-   |          |                    |                     |
-   |          | POST /api/appsumo/license/link/resume    |
-   |          |-------------------->|                     |
-   |          |                    | exchange the code   |
-   |          |                    |-------------------->|
-   |          |                    | read the licence    |
-   |          |                    |<--------------------|
-   |          |                    |                     |
-   |          |                    | the licence key must |
-   |          |                    | match the staged one|
-   |          |                    | rotate the token    |
-   |          |                    | hash                |
-   |          |                    |                     |
-   |          | a fresh token      |                     |
-   |          |<-------------------|                     |
-```
+**The ordinary way.** The customer goes back to AppSumo and
+authorises again. AppSumo redirects the browser to the callback, and
+the callback finds the flow that already holds the licence and issues
+a fresh token for it. The licence is not staged a second time, and
+the previous credential is dead.
 
-The AppSumo account is the proof of ownership. The identifier of the
-flow alone is not enough, because it is a sequential database
-identifier that could be enumerated.
+This is what the **Resume AppSumo Activation** button in the settings
+does. It sends the customer to AppSumo.
+
+**The explicit way.** `POST /api/appsumo/license/link/resume` takes a
+fresh AppSumo authorization code, finds the flow that holds the
+licence AppSumo returns, and rotates its token.
+
+The AppSumo account is the proof of ownership in both cases. The
+identifier of the flow is never required, because it is a sequential
+database identifier that a customer has no way of learning and that a
+caller could enumerate. It is only used to refuse a request that names
+a different flow.
+
+Only an **unbound** flow is ever resumed. A flow that an owner has
+already claimed belongs to that owner, and its credential is never
+rotated. A binding is committed before the licence is linked, so a
+flow whose link failed stays bound and staged; rotating its credential
+would leave it in a limbo that nobody can resolve, because a bound
+flow is refused and the old token would be dead.
+
+An expired flow is not extended either, because a resumption of an
+expired flow would keep the staged licence alive for ever, one
+extension at a time.
 
 The rotation overwrites the stored hash, so the previous credential is
 dead the moment the new one exists. The encrypted licence and its
-lookup hash are preserved, the flow is extended, and no licence is
-duplicated and no AppSumo licence is touched.
+lookup hash are preserved, so no licence is duplicated and no AppSumo
+licence is touched.
 
 ### The owner links a licence from the settings page
 

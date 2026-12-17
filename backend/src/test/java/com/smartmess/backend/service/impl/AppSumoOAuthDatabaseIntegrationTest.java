@@ -1525,6 +1525,124 @@ class AppSumoOAuthDatabaseIntegrationTest {
     }
 
     /**
+     * A flow that an owner has already claimed belongs to that owner,
+     * and its credential is never rotated.
+     *
+     * <p>A binding is committed before the licence is linked, so a
+     * flow whose link failed stays bound and staged. Rotating its
+     * credential would leave it in a limbo that nobody can resolve:
+     * the new token could never be redeemed, because a bound flow is
+     * refused, and the old token would be dead.
+     */
+    @Test
+    void aResumptionOfABoundFlowIsRefused() {
+
+        Fixture fixture = fixture();
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage staged = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        /*
+         * The flow is bound to an owner, but its licence was never
+         * linked. The state is exactly what a failed link leaves
+         * behind.
+         */
+        transaction.execute(tx -> {
+
+            authenticate(fixture.ownerId());
+
+            try {
+                stateService.bindToOwner(
+                        staged.handoffToken(),
+                        fixture.ownerId(),
+                        fixture.messId());
+
+            } finally {
+                SecurityContextHolder.clearContext();
+            }
+
+            return null;
+        });
+
+        String hashBefore = stateRepository
+                .findById(staged.stateId())
+                .orElseThrow()
+                .getStateHash();
+
+        assertThrows(
+                BusinessException.class,
+                () -> transaction.execute(tx ->
+                        stateService.reissueHandoffToken(
+                                staged.stateId(),
+                                licenseKey)),
+                "The credential of a bound flow must never be rotated."
+        );
+
+        assertEquals(
+                hashBefore,
+                stateRepository
+                        .findById(staged.stateId())
+                        .orElseThrow()
+                        .getStateHash(),
+                "The credential of a bound flow must not change."
+        );
+    }
+
+    /**
+     * A customer whose handoff credential was lost comes back to
+     * AppSumo and authorises again, which brings the callback here a
+     * second time for the same licence.
+     *
+     * <p>The flow that already holds the licence is reused, so that
+     * the licence is not staged twice, and a fresh token is issued
+     * for it.
+     */
+    @Test
+    void aSecondStagingOfTheSameLicenceReusesTheFlow() {
+
+        String licenseKey = licenseKey();
+
+        AppSumoCustomerStage first = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        AppSumoCustomerStage second = transaction.execute(tx ->
+                stateService.stageForCustomer(
+                        licenseKey,
+                        "active",
+                        1));
+
+        assertEquals(
+                first.stateId(),
+                second.stateId(),
+                "The flow that already holds the licence must be "
+                        + "reused, so that the licence is not staged "
+                        + "twice."
+        );
+
+        assertFalse(
+                first.handoffToken().equals(second.handoffToken()),
+                "The fresh token must differ from the previous one."
+        );
+
+        assertEquals(
+                cipher.stateHash(second.handoffToken()),
+                stateRepository
+                        .findById(first.stateId())
+                        .orElseThrow()
+                        .getStateHash(),
+                "Only the hash of the fresh token may be stored."
+        );
+    }
+
+    /**
      * The resumption is guarded by the AppSumo account. A caller who
      * authorised a different AppSumo account must not obtain a token
      * for somebody else's staged licence.

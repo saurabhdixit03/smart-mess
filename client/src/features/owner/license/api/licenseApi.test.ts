@@ -310,11 +310,12 @@ describe("licenseApi", () => {
   });
 
   /*
-   * The resumption carries the identifier of the flow and a fresh
-   * AppSumo authorization code, so that the backend can prove that
-   * the caller owns the staged licence.
+   * The resumption carries a fresh AppSumo authorization code, so
+   * that the backend can prove that the caller owns the staged
+   * licence. The identifier of the flow is optional, because a
+   * customer has no way of learning it.
    */
-  it("sends the state and the code on the resumption", async () => {
+  it("sends the code on the resumption", async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         handoffToken: "a-fresh-token",
@@ -323,7 +324,7 @@ describe("licenseApi", () => {
       })
     );
 
-    const resumed = await resumeAppSumoLicense(7, "a-code");
+    const resumed = await resumeAppSumoLicense("a-code");
 
     const [url, options] = fetchMock.mock.calls[0];
 
@@ -331,9 +332,31 @@ describe("licenseApi", () => {
       `${API_BASE_URL}/appsumo/license/link/resume`
     );
     expect(options.body).toBe(
-      JSON.stringify({ stateId: 7, code: "a-code" })
+      JSON.stringify({ code: "a-code" })
     );
     expect(resumed.handoffToken).toBe("a-fresh-token");
+  });
+
+  /*
+   * The identifier of the flow is sent when the caller knows it, so
+   * that a request that names another flow is refused.
+   */
+  it("sends the state on the resumption when it is known", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        handoffToken: "a-fresh-token",
+        stateId: 7,
+        expiresAt: "2026-12-16T10:15:00",
+      })
+    );
+
+    await resumeAppSumoLicense("a-code", 7);
+
+    const [, options] = fetchMock.mock.calls[0];
+
+    expect(options.body).toBe(
+      JSON.stringify({ stateId: 7, code: "a-code" })
+    );
   });
 
   /*

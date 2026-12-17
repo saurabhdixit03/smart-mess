@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 import {
   AppSumoClaimError,
@@ -101,7 +101,12 @@ export function useClaimAppSumoLicense() {
     null
   );
 
-  const claim = async (): Promise<AppSumoClaimOutcome> => {
+  /*
+   * The claim is stable, so that it can be used as the dependency of
+   * an effect. A claim that changed identity on every render would
+   * make such an effect run again on every render.
+   */
+  const claim = useCallback(async (): Promise<AppSumoClaimOutcome> => {
     try {
       setClaiming(true);
       setError(null);
@@ -124,7 +129,7 @@ export function useClaimAppSumoLicense() {
     } finally {
       setClaiming(false);
     }
-  };
+  }, []);
 
   return { claim, claiming, error };
 }

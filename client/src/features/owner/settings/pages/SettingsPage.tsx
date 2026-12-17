@@ -227,8 +227,10 @@ export default function SettingsPage() {
     error: appSumoError,
     outcome: appSumoOutcome,
     starting: appSumoStarting,
+    resuming: appSumoResuming,
     confirming: appSumoConfirming,
     start: startAppSumoLinking,
+    resume: resumeAppSumoLinking,
     confirm: confirmAppSumoLinking,
   } = useAppSumoLicense();
 
@@ -615,8 +617,10 @@ export default function SettingsPage() {
           error={appSumoError}
           outcome={appSumoOutcome}
           starting={appSumoStarting}
+          resuming={appSumoResuming}
           confirming={appSumoConfirming}
           onStart={() => void startAppSumoLinking()}
+          onResume={() => void resumeAppSumoLinking()}
           onConfirm={(stateId) =>
             void confirmAppSumoLinking(stateId)
           }

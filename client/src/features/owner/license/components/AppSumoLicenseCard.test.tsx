@@ -48,8 +48,10 @@ function render(
       error={null}
       outcome={null}
       starting={false}
+      resuming={false}
       confirming={false}
       onStart={() => {}}
+      onResume={() => {}}
       onConfirm={() => {}}
       {...overrides}
     />

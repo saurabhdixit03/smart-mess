@@ -118,17 +118,19 @@ public interface AppSumoOAuthService {
      * resumption issues a new token for the same staged licence, so
      * the customer does not have to buy the licence again.
      *
-     * <p>The caller authorises against AppSumo once more. The fresh
-     * token is issued only when the licence key AppSumo returns is
-     * the key that is already staged on the flow. The AppSumo
-     * account is therefore the proof of ownership, and a caller who
-     * authorises a different AppSumo account cannot obtain a token
-     * for somebody else's staged licence.
+     * <p>The caller authorises against AppSumo once more. The flow is
+     * found by the licence key AppSumo returns, and the fresh token
+     * is issued only for the flow that already holds that licence.
+     * The AppSumo account is therefore the proof of ownership, and a
+     * caller who authorises a different AppSumo account cannot obtain
+     * a token for somebody else's staged licence.
      *
      * <p>The staged licence is not duplicated and the AppSumo licence
      * is not touched. Only the credential changes.
      *
-     * @param stateId the identifier of the staged flow to resume.
+     * @param stateId the identifier of the staged flow, when the
+     *                caller knows it. It is only used to refuse a
+     *                request that names a different flow.
      * @param code    the authorization code of a fresh AppSumo OAuth
      *                consent for the same licence.
      * @return the fresh handoff token and the expiry of the flow.

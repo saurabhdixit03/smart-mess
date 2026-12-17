@@ -551,13 +551,6 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
 
         requireEnabled();
 
-        if (stateId == null) {
-            throw new BusinessException(
-                    "The AppSumo activation could not be found. "
-                            + "Please start again."
-            );
-        }
-
         if (code == null || code.isBlank()) {
             throw new BusinessException(
                     "The AppSumo authorization was not completed."

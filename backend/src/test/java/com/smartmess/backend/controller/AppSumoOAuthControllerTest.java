@@ -611,19 +611,29 @@ class AppSumoOAuthControllerTest {
     }
 
     /**
-     * A resumption without the identifier of the flow is refused.
+     * The identifier of the flow is optional. A customer has no way of
+     * learning it, and the flow is found by the licence that AppSumo
+     * returns, so the endpoint has to work without it.
      */
     @Test
     @WithMockUser(roles = "OWNER")
-    void aResumptionWithoutAStateIsRejected() throws Exception {
+    void aResumptionWithoutAStateIsIssuedTheFreshToken() throws Exception {
+
+        when(oauthService.resumeCustomerLicense(null, "a-code"))
+                .thenReturn(new AppSumoCustomerStage(
+                        "a-fresh-token",
+                        7L,
+                        LocalDateTime.now().plusMinutes(15)
+                ));
 
         mockMvc.perform(post("/api/appsumo/license/link/resume")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"code\": \"a-code\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.handoffToken")
+                        .value("a-fresh-token"));
 
-        verify(oauthService, never())
-                .resumeCustomerLicense(any(), any());
+        verify(oauthService).resumeCustomerLicense(null, "a-code");
     }
 
     /**

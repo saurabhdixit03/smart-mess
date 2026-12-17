@@ -20,8 +20,10 @@ type AppSumoLicenseCardProps = {
   outcome: string | null;
   starting: boolean;
   confirming: boolean;
+  resuming: boolean;
   onStart: () => void;
   onConfirm: (stateId: number) => void;
+  onResume: () => void;
 };
 
 type StatusTone = {
@@ -44,8 +46,10 @@ export function AppSumoLicenseCard({
   outcome,
   starting,
   confirming,
+  resuming,
   onStart,
   onConfirm,
+  onResume,
 }: AppSumoLicenseCardProps) {
   const tone = resolveTone(license);
 
@@ -157,14 +161,34 @@ export function AppSumoLicenseCard({
           ))}
 
           {!license?.linked && pending.length === 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={starting}
-              onClick={onStart}
-            >
-              {starting ? "Starting..." : "Connect AppSumo Licence"}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={starting}
+                onClick={onStart}
+              >
+                {starting ? "Starting..." : "Connect AppSumo Licence"}
+              </Button>
+
+              {/*
+               * A customer whose handoff credential was lost cannot
+               * recover it, because only a hash of the token was
+               * stored. The resume sends them to AppSumo again, and
+               * the callback reuses the flow that already holds the
+               * licence and issues a fresh token for it.
+               */}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={resuming}
+                onClick={onResume}
+              >
+                {resuming
+                  ? "Resuming..."
+                  : "Resume AppSumo Activation"}
+              </Button>
+            </div>
           )}
         </div>
       )}

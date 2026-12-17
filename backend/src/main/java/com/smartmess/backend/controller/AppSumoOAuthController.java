@@ -460,11 +460,15 @@ public class AppSumoOAuthController {
      * to buy the licence again.
      *
      * <p>The request carries a fresh AppSumo authorization code. The
-     * fresh token is issued only when the licence key AppSumo
-     * returns is the key that is already staged on the flow, so the
-     * AppSumo account is the proof of ownership. The identifier of
-     * the flow alone is not enough, because it is a sequential
-     * database identifier that could be enumerated.
+     * flow is found by the licence key AppSumo returns, and the fresh
+     * token is issued only for the flow that already holds that
+     * licence, so the AppSumo account is the proof of ownership. The
+     * identifier of the flow alone is not enough, because it is a
+     * sequential database identifier that could be enumerated.
+     *
+     * <p>Only an unbound flow is resumed. A flow that an owner has
+     * already claimed belongs to that owner, and its credential is
+     * never rotated.
      *
      * <p>The staged licence is not duplicated and the AppSumo licence
      * is not touched. Only the credential changes, and the previous
@@ -477,7 +481,7 @@ public class AppSumoOAuthController {
             @Valid @RequestBody AppSumoLicenseResumeRequest requestBody,
             HttpServletRequest request) {
 
-        if (requestBody == null || requestBody.stateId() == null) {
+        if (requestBody == null) {
             throw new com.smartmess.backend.exception.BusinessException(
                     "The AppSumo activation could not be identified."
             );
