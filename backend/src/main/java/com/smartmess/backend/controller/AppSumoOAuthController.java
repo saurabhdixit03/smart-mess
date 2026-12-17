@@ -16,11 +16,15 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.smartmess.backend.config.AppSumoProperties;
+import com.smartmess.backend.dto.request.AppSumoLicenseClaimRequest;
 import com.smartmess.backend.dto.request.AppSumoLicenseConfirmRequest;
+import com.smartmess.backend.dto.request.AppSumoLicenseResumeRequest;
 import com.smartmess.backend.dto.response.ApiResponse;
 import com.smartmess.backend.dto.response.AppSumoLicenseResponse;
+import com.smartmess.backend.dto.response.AppSumoLicenseResumeResponse;
 import com.smartmess.backend.dto.response.AppSumoPendingLicenseResponse;
 import com.smartmess.backend.service.AppSumoOAuthService;
+import com.smartmess.backend.service.AppSumoOAuthService.AppSumoCustomerStage;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkStart;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoLinkedLicense;
 import com.smartmess.backend.service.AppSumoOAuthService.AppSumoStagedLicense;
@@ -41,14 +45,41 @@ import jakarta.validation.Valid;
  * URL.
  *
  * <p>The callback is reached by a browser redirect and therefore
- * carries no customer token. It correlates the callback with the
- * owner who started the flow through a ticket that is delivered in an
- * HttpOnly cookie, and it may only stage the licence. Linking happens
- * only through the confirmation endpoint, which requires the customer
- * token.
+ * carries no customer token. It may only stage the licence. Linking
+ * happens only through the confirmation endpoint or the claim
+ * endpoint, which require the customer token.
  *
- * <p>The ticket is never returned in a response body. It exists only
- * in the cookie, so it never reaches the client heap.
+ * <h2>Two kinds of flow</h2>
+ *
+ * <p>An owner who starts a linking from the settings page is
+ * correlated with the callback through a ticket that is delivered in
+ * an HttpOnly cookie. That cookie is SameSite=Lax, because the
+ * callback is a top level cross site navigation, which Lax permits.
+ * The ticket is never returned in a response body.
+ *
+ * <p>A customer who activates a licence on AppSumo arrives without a
+ * ticket and without an account. The staged licence is identified by
+ * a single use handoff token, which is delivered to the browser in
+ * the URL fragment of the redirect.
+ *
+ * <h2>Why the fragment and not a cookie</h2>
+ *
+ * <p>The handoff token used to be delivered in a SameSite=None
+ * cookie. The claim is a cross site request, and a browser that
+ * blocks third party cookies did not deliver that cookie, so the
+ * claim was refused with {@code handoffCookiePresent=false} and the
+ * licence was never linked.
+ *
+ * <p>A URL fragment fixes that. A browser never sends a fragment to a
+ * server, so the token cannot be blocked by a cookie policy, and it
+ * does not travel in a request line, in a referer header or in an
+ * access log. The frontend reads the fragment and removes it from
+ * the address bar at once, and sends the token in the body of the
+ * authenticated claim.
+ *
+ * <p>The handoff token is never an authentication credential. The
+ * Bearer token of the session identifies the caller, and the handoff
+ * token only identifies the staged licence that session may claim.
  */
 @RestController
 @RequestMapping("/api/appsumo")
@@ -71,19 +102,15 @@ public class AppSumoOAuthController {
     private static final String TICKET_COOKIE_PATH = "/api/appsumo";
 
     /*
-     * The name of the cookie that carries the handoff token of a
-     * customer who activated a licence on AppSumo.
-     */
-    private static final String HANDOFF_COOKIE = "sm_appsumo_handoff";
-
-    /*
-     * The path the handoff cookie is scoped to.
+     * The name of the URL fragment parameter that carries the
+     * handoff token of a customer who activated a licence on
+     * AppSumo.
      *
-     * <p>The cookie is only ever sent to the claiming endpoint, so
-     * it is not attached to any other request.
+     * <p>The fragment is used because a browser never sends it to a
+     * server. The token therefore never travels in a request line, in
+     * a referer header or in an access log of the frontend.
      */
-    private static final String HANDOFF_COOKIE_PATH =
-            "/api/appsumo/license/link/claim";
+    private static final String HANDOFF_FRAGMENT_PARAMETER = "token";
 
     private final AppSumoOAuthService oauthService;
 
@@ -332,10 +359,21 @@ public class AppSumoOAuthController {
      * Claims the licence of a customer who activated it on AppSumo.
      *
      * <p>The endpoint is reached after the customer has signed up or
-     * logged in. The handoff token arrives in an HttpOnly cookie, so
-     * it never reaches the client heap, and the owner is taken from
-     * the authenticated session, so the licence is linked to the
-     * account of the person who signed in.
+     * logged in. The handoff token arrives in the body of the
+     * request, and the owner is taken from the authenticated session,
+     * so the licence is linked to the account of the person who
+     * signed in.
+     *
+     * <p>The token used to arrive in a SameSite=None cookie. The
+     * claim is a cross site request, and a browser that blocks
+     * third party cookies did not deliver it, so the claim was
+     * refused before it ever reached the service. A token in the
+     * body of an authenticated request has no such dependency.
+     *
+     * <p>The token is not an authentication credential. The Bearer
+     * token of the session identifies the caller, and the handoff
+     * token only identifies the staged licence that session may
+     * claim.
      *
      * <p>The token is single use. A second claim of the same token is
      * refused, and a licence that already belongs to another mess is
@@ -344,23 +382,21 @@ public class AppSumoOAuthController {
     @PostMapping("/license/link/claim")
     @PreAuthorize("hasRole('OWNER')")
     public ResponseEntity<ApiResponse<AppSumoLicenseResponse>> claimLink(
+            @RequestBody(required = false)
+            AppSumoLicenseClaimRequest requestBody,
             HttpServletRequest request) {
 
-        String handoffToken = handoffFrom(request);
+        String handoffToken = requestBody == null
+                ? null
+                : requestBody.handoffToken();
 
         /*
          * The claim was attempted. Only the fact that it was
-         * attempted is logged, and whether the browser presented the
-         * cookie. The token itself is never logged.
-         *
-         * <p>The presence of the cookie is the diagnostic that
-         * matters. A missing cookie means the browser did not deliver
-         * it, which is what a blocked third party cookie looks like.
-         * A present cookie means the token was rejected by the
-         * service, which is a different failure.
+         * attempted is logged, and whether a token was presented. The
+         * token itself is never logged.
          */
         log.info(
-                "AppSumo licence claim attempted; handoffCookiePresent={}.",
+                "AppSumo licence claim attempted; handoffTokenPresent={}.",
                 handoffToken != null && !handoffToken.isBlank()
         );
 
@@ -405,54 +441,104 @@ public class AppSumoOAuthController {
                 linked.status()
         );
 
-        /*
-         * The token is cleared, so that the browser cannot present it
-         * a second time. The attributes match the ones the cookie
-         * was issued with, or the browser does not remove it.
-         */
-        ResponseCookie cleared = ResponseCookie.from(
-                        HANDOFF_COOKIE,
-                        "")
-                .httpOnly(true)
-                .secure(true)
-                .sameSite("None")
-                .path(HANDOFF_COOKIE_PATH)
-                .maxAge(0)
-                .build();
-
-        return ResponseEntity
-                .ok()
-                .header(HttpHeaders.SET_COOKIE, cleared.toString())
-                .body(
-                        ApiResponse.success(
-                                "The AppSumo licence is linked to your mess.",
-                                request.getRequestURI(),
-                                toLicenseResponse(linked)
-                        )
-                );
+        return ResponseEntity.ok(
+                ApiResponse.success(
+                        "The AppSumo licence is linked to your mess.",
+                        request.getRequestURI(),
+                        toLicenseResponse(linked)
+                )
+        );
     }
 
     /**
-     * Reads the handoff token from the request.
+     * Issues a fresh handoff token for a licence that was staged but
+     * never claimed.
      *
-     * <p>The token is only ever read from the cookie. It is never
-     * accepted from a query parameter, because a query parameter
-     * would travel through AppSumo and end up in its access logs and
-     * in the Referer header of any request the page makes.
+     * <p>The endpoint exists for a customer whose handoff credential
+     * was lost. Only a hash of the token was stored, so the original
+     * token cannot be recovered and the customer would otherwise have
+     * to buy the licence again.
+     *
+     * <p>The request carries a fresh AppSumo authorization code. The
+     * flow is found by the licence key AppSumo returns, and the fresh
+     * token is issued only for the flow that already holds that
+     * licence, so the AppSumo account is the proof of ownership. The
+     * identifier of the flow alone is not enough, because it is a
+     * sequential database identifier that could be enumerated.
+     *
+     * <p>Only an unbound flow is resumed. A flow that an owner has
+     * already claimed belongs to that owner, and its credential is
+     * never rotated.
+     *
+     * <p>The staged licence is not duplicated and the AppSumo licence
+     * is not touched. Only the credential changes, and the previous
+     * credential is invalidated by it.
      */
-    private String handoffFrom(HttpServletRequest request) {
+    @PostMapping("/license/link/resume")
+    @PreAuthorize("hasRole('OWNER')")
+    public ResponseEntity<ApiResponse<AppSumoLicenseResumeResponse>>
+            resumeLink(
+            @Valid @RequestBody AppSumoLicenseResumeRequest requestBody,
+            HttpServletRequest request) {
 
-        if (request.getCookies() == null) {
-            return null;
+        if (requestBody == null) {
+            throw new com.smartmess.backend.exception.BusinessException(
+                    "The AppSumo activation could not be identified."
+            );
         }
 
-        for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
-            if (HANDOFF_COOKIE.equals(cookie.getName())) {
-                return cookie.getValue();
-            }
+        AppSumoCustomerStage resumed;
+
+        try {
+            resumed = oauthService.resumeCustomerLicense(
+                    requestBody.stateId(),
+                    requestBody.code()
+            );
+
+        } catch (RuntimeException exception) {
+            /*
+             * The resumption failed. Neither the message nor the
+             * cause chain is logged, for the same reason as in the
+             * claim. The cause chain of a failure that reached the
+             * upstream API holds the requested URI.
+             */
+            log.warn(
+                    "AppSumo licence resumption failed; type={}.",
+                    exception.getClass().getSimpleName()
+            );
+
+            throw exception;
         }
 
-        return null;
+        /*
+         * Only the identifier of the flow and its expiry are logged.
+         * The licence key and the fresh handoff token are never
+         * logged.
+         */
+        log.info(
+                "AppSumo licence resumption succeeded; stateId={} "
+                        + "expiresAt={}.",
+                resumed.stateId(),
+                resumed.expiresAt()
+        );
+
+        /*
+         * The fresh token is returned once, in the body of this
+         * response. The frontend puts it into the URL fragment of
+         * the signup page and removes it from the address bar as
+         * soon as it has read it.
+         */
+        return ResponseEntity.ok(
+                ApiResponse.success(
+                        "A new AppSumo activation link was issued.",
+                        request.getRequestURI(),
+                        new AppSumoLicenseResumeResponse(
+                                resumed.handoffToken(),
+                                resumed.stateId(),
+                                resumed.expiresAt()
+                        )
+                )
+        );
     }
 
     /**
@@ -503,9 +589,14 @@ public class AppSumoOAuthController {
      * Stages the licence of a customer who activated it on AppSumo.
      *
      * <p>The licence is staged and a single use handoff token is
-     * issued. The token is delivered in an HttpOnly cookie, so a
-     * script on the page cannot read it, and it is scoped to the
-     * claiming endpoint, so it is not attached to any other request.
+     * issued. The token is delivered in the URL fragment of the
+     * signup page.
+     *
+     * <p>The fragment is used because a browser never sends it to a
+     * server. The token therefore does not travel in a request line,
+     * in a referer header or in an access log, and it does not depend
+     * on a cookie being delivered across origins, which is what
+     * broke the production claim.
      *
      * <p>The browser goes to the signup page, because the customer
      * has to have an account before the licence can be linked to it.
@@ -556,36 +647,27 @@ public class AppSumoOAuthController {
         );
 
         /*
-         * The handoff cookie is SameSite=None, because the frontend
-         * and the backend are on different origins and the claim is a
-         * cross site request. A Lax cookie is only sent on a top
-         * level navigation, so it would not reach the claim endpoint.
+         * The token is placed in the URL fragment. The frontend reads
+         * it and removes it from the address bar with
+         * history.replaceState, so it never sits in the address bar
+         * of a screen that could be shared or screenshotted.
          *
-         * <p>SameSite=None is only accepted by a browser together
-         * with Secure, so the cookie is secure whenever it is
-         * SameSite=None.
+         * <p>The token is URL safe. It is a base64url value without
+         * padding, so it needs no escaping and it cannot terminate
+         * the fragment early.
          */
-        ResponseCookie handoff = ResponseCookie.from(
-                        HANDOFF_COOKIE,
-                        staged.handoffToken())
-                .httpOnly(true)
-                .secure(true)
-                .sameSite("None")
-                .path(HANDOFF_COOKIE_PATH)
-                .maxAge(Duration.ofMinutes(
-                        properties.getOauthStateExpirationMinutes()
-                ))
-                .build();
-
         return ResponseEntity
                 .status(HttpStatus.FOUND)
                 .location(
                         java.net.URI.create(
                                 frontendUrl()
                                         + "/owner/register?appsumo=activate"
+                                        + "#"
+                                        + HANDOFF_FRAGMENT_PARAMETER
+                                        + "="
+                                        + staged.handoffToken()
                         )
                 )
-                .header(HttpHeaders.SET_COOKIE, handoff.toString())
                 .build();
     }
 

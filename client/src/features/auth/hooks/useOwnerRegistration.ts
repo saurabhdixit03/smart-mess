@@ -34,6 +34,10 @@ export function useOwnerRegistration() {
        * that is waiting to be linked. The licence is linked to the
        * account that was just created.
        *
+       * <p>The handoff token is taken from the address bar and sent
+       * in the body of the claim. It is taken once, so a repeated
+       * registration does not present the same token twice.
+       *
        * <p>A failed claim does not fail the registration. The account
        * exists, and the owner has to be able to reach it. The
        * failure is reported instead, so that the owner knows the

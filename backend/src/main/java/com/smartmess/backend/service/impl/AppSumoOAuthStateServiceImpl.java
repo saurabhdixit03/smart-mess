@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -244,6 +245,57 @@ public class AppSumoOAuthStateServiceImpl
             String status,
             Integer tier) {
 
+        String lookupHash = cipher.lookupHash(licenseKey);
+
+        /*
+         * A customer whose handoff credential was lost comes back to
+         * AppSumo and authorises again, which brings the callback
+         * here a second time for the same licence.
+         *
+         * <p>The flow that already holds the licence is reused, so
+         * that the licence is not staged twice. The fresh token
+         * replaces the previous one, so the previous credential is
+         * dead the moment the new one exists.
+         *
+         * <p>Only an unbound flow is reused. A flow that an owner has
+         * already claimed is never touched, because it belongs to
+         * that owner.
+         */
+        Optional<AppSumoOAuthState> existing =
+                stateRepository
+                        .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatus(
+                                lookupHash,
+                                AppSumoOAuthFlowStatus.STAGED
+                        );
+
+        if (existing.isPresent()) {
+
+            AppSumoOAuthState state = existing.get();
+
+            /*
+             * The flow is extended, so that a customer who takes
+             * longer than the original window still has time to sign
+             * up or log in.
+             */
+            LocalDateTime expiresAt = LocalDateTime.now(clock)
+                    .plusMinutes(
+                            properties.getOauthStateExpirationMinutes()
+                    );
+
+            String handoffToken = generateTicket();
+
+            state.setStateHash(cipher.stateHash(handoffToken));
+            state.setExpiresAt(expiresAt);
+            state.setStagedLicenseStatus(status);
+            state.setStagedLicenseTier(tier);
+
+            return new AppSumoOAuthService.AppSumoCustomerStage(
+                    handoffToken,
+                    state.getAppSumoOAuthStateId(),
+                    expiresAt
+            );
+        }
+
         /*
          * AppSumo started the flow, so there is no owner to lock and
          * no earlier flow to supersede. The flow is created already
@@ -265,7 +317,7 @@ public class AppSumoOAuthStateServiceImpl
         state.setRedirectUri(properties.getRedirectUri());
         state.setExpiresAt(expiresAt);
         state.setLicenseKeyCiphertext(cipher.encrypt(licenseKey));
-        state.setLicenseKeyLookupHash(cipher.lookupHash(licenseKey));
+        state.setLicenseKeyLookupHash(lookupHash);
         state.setStagedLicenseStatus(status);
         state.setStagedLicenseTier(tier);
         state.setStagedAt(LocalDateTime.now(clock));
@@ -397,6 +449,125 @@ public class AppSumoOAuthStateServiceImpl
         state.setMess(owner.getMess());
 
         return state.getAppSumoOAuthStateId();
+    }
+
+    @Override
+    @Transactional
+    public AppSumoCustomerStage reissueHandoffToken(
+            Long stateId,
+            String licenseKey) {
+
+        /*
+         * The flow is found by the licence the caller authorised
+         * against AppSumo, not by an identifier the caller supplies.
+         *
+         * <p>An identifier would be a sequential database value that
+         * the customer has no way of learning, and that a caller could
+         * enumerate. The licence is the proof of ownership, so it is
+         * what identifies the flow.
+         *
+         * <p>The flow row is locked, so two concurrent resumptions of
+         * the same flow cannot both issue a token.
+         */
+        AppSumoOAuthState state = stateRepository
+                .findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                        cipher.lookupHash(licenseKey),
+                        AppSumoOAuthFlowStatus.STAGED
+                )
+                .orElseThrow(() -> new BusinessException(
+                        "The AppSumo activation could not be found. "
+                                + "Please start again."
+                ));
+
+        if (stateId != null
+                && !stateId.equals(
+                        state.getAppSumoOAuthStateId())) {
+
+            /*
+             * The caller named a flow and the licence belongs to a
+             * different one. Nothing about either is revealed.
+             */
+            throw new BusinessException(
+                    "The AppSumo activation does not belong to this "
+                            + "account."
+            );
+        }
+
+        if (state.getMessOwner() != null) {
+            /*
+             * The flow is already bound to an owner.
+             *
+             * <p>A binding is committed before the licence is linked,
+             * so a flow whose link failed stays bound and staged. It
+             * belongs to that owner from then on, and a resumption
+             * must never rotate the credential of a flow that is not
+             * up for grabs.
+             *
+             * <p>Rotating it would also leave the flow in a limbo
+             * that nobody can resolve: the new token could never be
+             * redeemed, because a bound flow is refused, and the old
+             * token would be dead.
+             */
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        if (state.getLicenseKeyCiphertext() == null) {
+            throw new BusinessException(
+                    "This AppSumo activation is no longer valid. "
+                            + "Please start again."
+            );
+        }
+
+        if (isExpired(state)) {
+            /*
+             * An expired flow holds a licence that the sweep is about
+             * to clear. It is not extended here, because a resumption
+             * of an expired flow would keep the staged licence alive
+             * for ever, one extension at a time.
+             *
+             * <p>The customer who needs more time re-authorises on
+             * AppSumo, and the callback reuses the flow instead of
+             * staging the licence a second time.
+             */
+            throw new BusinessException(
+                    "This AppSumo activation has expired. "
+                            + "Please start again."
+            );
+        }
+
+        /*
+         * The flow is extended, so that a customer who takes longer
+         * than the original window still has time to sign up or log
+         * in.
+         */
+        LocalDateTime expiresAt = LocalDateTime.now(clock)
+                .plusMinutes(
+                        properties.getOauthStateExpirationMinutes()
+                );
+
+        state.setExpiresAt(expiresAt);
+
+        /*
+         * The hash of the previous token is overwritten. The previous
+         * credential is therefore dead the moment the new token
+         * exists, and it cannot be redeemed afterwards.
+         *
+         * <p>Only the hash of the new token is stored. The token
+         * itself is returned to the caller, which delivers it to the
+         * browser in the URL fragment.
+         */
+        String handoffToken = generateTicket();
+
+        state.setStateHash(cipher.stateHash(handoffToken));
+
+        return new AppSumoCustomerStage(
+                handoffToken,
+                state.getAppSumoOAuthStateId(),
+                expiresAt
+        );
     }
 
     @Override

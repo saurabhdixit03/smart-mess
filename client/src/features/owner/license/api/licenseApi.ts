@@ -187,17 +187,23 @@ export class AppSumoClaimError extends Error {
 /**
  * Claims the licence of a customer who activated it on AppSumo.
  *
- * The request is sent with credentials, because the handoff token
- * travels in an HttpOnly cookie that the backend issued when AppSumo
- * redirected the browser to the callback. The token is never read by
- * a script, so it cannot be presented by anyone but the browser that
- * received it.
+ * The handoff token travels in the body of the request. It used to
+ * travel in a SameSite=None cookie, and the claim is a cross site
+ * request, so a browser that blocks third party cookies did not
+ * deliver it. The claim was therefore refused before it ever reached
+ * the backend, and the licence was never linked.
+ *
+ * The token is not an authentication credential. The bearer token of
+ * the session identifies the caller, and the handoff token only
+ * identifies the staged licence that session may claim.
  *
  * The claim is called after the customer has signed up or logged in,
  * so the licence is linked to the account of the person who
  * authenticated.
  */
-export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
+export async function claimAppSumoLicense(
+  handoffToken: string
+): Promise<AppSumoLicense> {
   const token = getAccessToken();
 
   const response = await fetch(
@@ -205,13 +211,14 @@ export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
     {
       method: "POST",
       headers: {
+        "Content-Type": "application/json",
         ...(token
           ? {
               Authorization: `Bearer ${token}`,
             }
           : {}),
       },
-      credentials: "include",
+      body: JSON.stringify({ handoffToken }),
     }
   );
 
@@ -234,6 +241,73 @@ export async function claimAppSumoLicense(): Promise<AppSumoLicense> {
   if (!response.ok) {
     throw new AppSumoClaimError(
       data.message || "Unable to link the AppSumo licence.",
+      response.status
+    );
+  }
+
+  return data.data;
+}
+
+/**
+ * The result of a resumption of a staged AppSumo licence.
+ */
+export type AppSumoLicenseResume = {
+  handoffToken: string;
+  stateId: number;
+  expiresAt: string | null;
+};
+
+/**
+ * Issues a fresh handoff token for a licence that was staged but
+ * never claimed.
+ *
+ * The backend authorises the caller against AppSumo once more, finds
+ * the flow that already holds the licence AppSumo returns, and issues
+ * the fresh token only for that flow. The AppSumo account is
+ * therefore the proof of ownership.
+ *
+ * The identifier of the flow is optional. A customer has no way of
+ * learning it, and the flow is found by the licence.
+ */
+export async function resumeAppSumoLicense(
+  code: string,
+  stateId?: number
+): Promise<AppSumoLicenseResume> {
+  const token = getAccessToken();
+
+  const response = await fetch(
+    `${API_BASE_URL}/appsumo/license/link/resume`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token
+          ? {
+              Authorization: `Bearer ${token}`,
+            }
+          : {}),
+      },
+      body: JSON.stringify(
+        stateId === undefined ? { code } : { stateId, code }
+      ),
+    }
+  );
+
+  let data: ApiResponse<AppSumoLicenseResume>;
+
+  try {
+    data = await response.json();
+
+  } catch {
+    throw new AppSumoClaimError(
+      "Unable to resume the AppSumo activation.",
+      response.status
+    );
+  }
+
+  if (!response.ok) {
+    throw new AppSumoClaimError(
+      data.message || "Unable to resume the AppSumo activation.",
       response.status
     );
   }

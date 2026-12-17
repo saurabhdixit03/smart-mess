@@ -545,6 +545,48 @@ public class AppSumoOAuthServiceImpl implements AppSumoOAuthService {
     }
 
     @Override
+    public AppSumoCustomerStage resumeCustomerLicense(
+            Long stateId,
+            String code) {
+
+        requireEnabled();
+
+        if (code == null || code.isBlank()) {
+            throw new BusinessException(
+                    "The AppSumo authorization was not completed."
+            );
+        }
+
+        /*
+         * The AppSumo calls happen before any transaction is opened.
+         * A transaction must never wait on a third party.
+         *
+         * <p>The license key is captured here, because the
+         * authorization code is single use and cannot be exchanged a
+         * second time.
+         */
+        AppSumoApiClient.AppSumoTokenResponse token =
+                apiClient.exchangeAuthorizationCode(code);
+
+        AppSumoApiClient.AppSumoLicenseResponse license =
+                apiClient.fetchLicense(token.accessToken());
+
+        /*
+         * The resumption runs in its own transaction, in a separate
+         * bean, so that the flow row is locked while the token is
+         * issued.
+         *
+         * <p>The state service compares the license key against the
+         * staged licence, so a token is never issued for a flow that
+         * holds a different licence.
+         */
+        return stateService.reissueHandoffToken(
+                stateId,
+                license.licenseKey()
+        );
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<AppSumoStagedLicense> pendingLinks() {
 

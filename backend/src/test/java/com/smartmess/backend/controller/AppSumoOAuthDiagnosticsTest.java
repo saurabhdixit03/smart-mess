@@ -21,6 +21,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
@@ -40,8 +41,6 @@ import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
-import jakarta.servlet.http.Cookie;
-
 /**
  * The customer flow must leave a trace in the log, without ever
  * putting a secret into it.
@@ -50,12 +49,12 @@ import jakarta.servlet.http.Cookie;
  * never linked left nothing at all: the claim was attempted by the
  * browser, the browser swallowed the failure, and the server had no
  * record of it. The log is what tells an operator whether the browser
- * presented the handoff cookie or not, which is the difference
- * between a blocked third party cookie and a rejected token.
+ * presented the handoff token or not, which is the difference
+ * between an absent activation and a rejected token.
  *
  * <p>These cases prove that the trace exists, and that it holds the
  * licence key, the handoff token, the authorization code and the
- * cookie value nowhere.
+ * name of the obsolete cookie nowhere.
  */
 @WebMvcTest(
         controllers = AppSumoOAuthController.class,
@@ -158,32 +157,35 @@ class AppSumoOAuthDiagnosticsTest {
     }
 
     /**
-     * A claim that arrives without the cookie is the shape a blocked
-     * third party cookie takes. The fact that the cookie was absent
-     * must be recorded, because it is the whole diagnosis.
+     * A claim that arrives without the token is the shape a customer
+     * who did not arrive from AppSumo takes. The fact that no token
+     * was presented must be recorded, because it is what separates an
+     * absent activation from a rejected token.
      */
     @Test
     @WithMockUser(roles = "OWNER")
-    void aClaimWithoutTheCookieRecordsThatTheCookieWasAbsent()
+    void aClaimWithoutTheTokenRecordsThatNoTokenWasPresented()
             throws Exception {
 
-        mockMvc.perform(post("/api/appsumo/license/link/claim"))
+        mockMvc.perform(post("/api/appsumo/license/link/claim")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
                 .andExpect(status().isBadRequest());
 
         assertTrue(
-                trace().contains("handoffCookiePresent=false"),
-                "The absence of the cookie must be recorded, because "
-                        + "it is what separates a blocked cookie from "
-                        + "a rejected token."
+                trace().contains("handoffTokenPresent=false"),
+                "The absence of the token must be recorded, because "
+                        + "it is what separates an absent activation "
+                        + "from a rejected token."
         );
     }
 
     /**
-     * A claim that arrives with the cookie is recorded as such.
+     * A claim that arrives with the token is recorded as such.
      */
     @Test
     @WithMockUser(roles = "OWNER")
-    void aClaimWithTheCookieRecordsThatTheCookieWasPresent()
+    void aClaimWithTheTokenRecordsThatATokenWasPresented()
             throws Exception {
 
         when(oauthService.claimCustomerLicense(HANDOFF_TOKEN))
@@ -196,15 +198,15 @@ class AppSumoOAuthDiagnosticsTest {
                 ));
 
         mockMvc.perform(post("/api/appsumo/license/link/claim")
-                        .cookie(new Cookie(
-                                "sm_appsumo_handoff",
-                                HANDOFF_TOKEN
-                        )))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"handoffToken\": \"" + HANDOFF_TOKEN
+                                        + "\"}"))
                 .andExpect(status().isOk());
 
         assertTrue(
-                trace().contains("handoffCookiePresent=true"),
-                "The presence of the cookie must be recorded."
+                trace().contains("handoffTokenPresent=true"),
+                "The presence of the token must be recorded."
         );
     }
 
@@ -226,10 +228,10 @@ class AppSumoOAuthDiagnosticsTest {
                 ));
 
         mockMvc.perform(post("/api/appsumo/license/link/claim")
-                        .cookie(new Cookie(
-                                "sm_appsumo_handoff",
-                                HANDOFF_TOKEN
-                        )))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"handoffToken\": \"" + HANDOFF_TOKEN
+                                        + "\"}"))
                 .andExpect(status().isOk());
 
         assertTrue(
@@ -257,10 +259,10 @@ class AppSumoOAuthDiagnosticsTest {
                 ));
 
         mockMvc.perform(post("/api/appsumo/license/link/claim")
-                        .cookie(new Cookie(
-                                "sm_appsumo_handoff",
-                                HANDOFF_TOKEN
-                        )))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"handoffToken\": \"" + HANDOFF_TOKEN
+                                        + "\"}"))
                 .andExpect(status().isBadRequest());
 
         String trace = trace();
@@ -342,10 +344,10 @@ class AppSumoOAuthDiagnosticsTest {
                 .andExpect(status().isFound());
 
         mockMvc.perform(post("/api/appsumo/license/link/claim")
-                        .cookie(new Cookie(
-                                "sm_appsumo_handoff",
-                                HANDOFF_TOKEN
-                        )))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"handoffToken\": \"" + HANDOFF_TOKEN
+                                        + "\"}"))
                 .andExpect(status().is5xxServerError());
 
         String trace = ownTrace();
@@ -370,9 +372,9 @@ class AppSumoOAuthDiagnosticsTest {
 
         assertFalse(
                 trace.contains("sm_appsumo_handoff"),
-                "The name of the cookie must not be logged either, "
-                        + "because a log line that names it invites "
-                        + "someone to look for its value."
+                "The name of the obsolete cookie must not be logged "
+                        + "either, because a log line that names it "
+                        + "invites someone to look for its value."
         );
     }
 

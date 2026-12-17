@@ -83,4 +83,41 @@ public interface AppSumoOAuthStateRepository
             AppSumoOAuthFlowStatus flowStatus,
             LocalDateTime expiresAt
     );
+
+    /*
+     * The unbound staged flow of a licence.
+     *
+     * <p>A flow is unbound when no owner has claimed it yet. Such a
+     * flow holds a licence that nobody has linked, and the customer
+     * who activated it may still come back with it.
+     *
+     * <p>The lookup is made on the keyed lookup hash of the licence,
+     * so the complete licence key never appears in the query.
+     */
+    Optional<AppSumoOAuthState> findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatus(
+            String licenseKeyLookupHash,
+            AppSumoOAuthFlowStatus flowStatus
+    );
+
+    /*
+     * The locking lookup of the unbound staged flow of a licence.
+     *
+     * <p>It is used by the resumption, so that two concurrent
+     * resumptions of the same licence cannot both issue a token.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT s
+            FROM AppSumoOAuthState s
+            WHERE s.licenseKeyLookupHash = :licenseKeyLookupHash
+              AND s.messOwner IS NULL
+              AND s.flowStatus = :flowStatus
+            """)
+    Optional<AppSumoOAuthState>
+            findFirstByLicenseKeyLookupHashAndMessOwnerIsNullAndFlowStatusForUpdate(
+                    @Param("licenseKeyLookupHash")
+                    String licenseKeyLookupHash,
+                    @Param("flowStatus")
+                    AppSumoOAuthFlowStatus flowStatus
+            );
 }

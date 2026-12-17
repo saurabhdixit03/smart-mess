@@ -31,6 +31,18 @@ export default function OwnerRegistrationPage() {
   const fromAppSumo =
     searchParams.get("appsumo") === "activate";
 
+  /*
+   * The marker is carried over, so that the login page knows the
+   * customer arrived from AppSumo.
+   *
+   * <p>The handoff token itself is not carried over. It lives in the
+   * memory of the page, and React Router does not carry a URL
+   * fragment across a navigation.
+   */
+  const loginPath = fromAppSumo
+    ? "/owner/login?appsumo=activate"
+    : "/owner/login";
+
   const [fullName, setFullName] = useState("");
   const [messName, setMessName] = useState("");
   const [mobileNumber, setMobileNumber] = useState("");
@@ -213,7 +225,7 @@ export default function OwnerRegistrationPage() {
             <button
               type="button"
               onClick={() =>
-                navigate("/owner/login")
+                navigate(loginPath)
               }
               className="font-semibold text-[var(--color-primary)] hover:underline"
             >
